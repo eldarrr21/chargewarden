@@ -93,7 +93,7 @@ Choosing a limit also turns it on:
 
 - **Longest battery life** stops at 60%, **Everyday** at 80%.
 - **Charge fully once** charges to 100%, then the previous limit applies again.
-  Choosing another limit cancels it.
+  Click it again to cancel, or choose another limit. The slider is hidden meanwhile.
 - The slider sets any limit from 50% to 95%. The menu always sets min to 5 below max.
   Use `chargewarden set` for other combinations.
 
@@ -105,6 +105,12 @@ down when you use the laptop without the charger:
 | English | German |
 |---|---|
 | ![Menu in English: the battery is at 87%, above the limit of 60%](docs/images/above-limit-en.png) | ![The same menu in German](docs/images/above-limit-de.png) |
+
+While charging fully once:
+
+| English | German |
+|---|---|
+| ![Menu in English: charging to 100% once, then the limit of 73% applies again](docs/images/full-en.png) | ![The same menu in German](docs/images/full-de.png) |
 
 With the limit turned off:
 

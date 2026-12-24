@@ -51,6 +51,9 @@ equal(describe({enabled: false, error: 'x'}).subtitle, 'Off', 'subtitle, off');
 equal(describe({error: 'x', full: true}).subtitle, 'Problem', 'subtitle, error');
 equal(describe({enabled: false, on_ac: false}).notes, '', 'notes, off');
 equal(describe({}).notes, 'Starts charging again at 75%', 'notes');
+equal(describe({full: true}).notes, '', 'notes, full');
+equal(describe({full: true, on_ac: false}).notes.startsWith('The limit only'), true,
+    'notes, full on battery');
 equal(describe({on_ac: false}).notes.includes('drains as usual'), true, 'drain note');
 equal(describe({}, english, false).notes.includes('administrators'), true, 'not admin');
 equal(describe({error: 'x', config_error: 'y'}).message.split('\n\n').length, 3, 'errors');
@@ -62,6 +65,15 @@ for (const [changes, preset] of [
     [{enabled: false}, null],
 ])
     equal(Messages.activePreset({...base, ...changes}), preset, JSON.stringify(changes));
+
+for (const [id, full, expected] of [
+    ['full', false, {command: 'full'}], ['full', true, {command: 'on'}],
+    ['long', true, {command: 'set', min: 55, max: 60}],
+    ['everyday', false, {command: 'set', min: 75, max: 80}],
+]) {
+    equal(JSON.stringify(Messages.presetChange(id, {...base, min: 68, max: 73, full})),
+        JSON.stringify(expected), `click on ${id}, full: ${full}`);
+}
 
 // Only the latest choice is sent, but limits are never lost.
 const [set60, set80, on, off, full] = [

@@ -95,6 +95,7 @@ def run_shell(language, steps, service=("--level", "87"), exit_status=None):
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
+                wait_for_unmount(tmp)
         text = (tmp / "log").read_text(errors="replace")
         # The desktop icons (DING) complain about the empty home folder, and the shell
         # mentions it when the package is installed on this computer as well.
@@ -113,6 +114,19 @@ def run_shell(language, steps, service=("--level", "87"), exit_status=None):
         return result, text.count("set requested by")
 
 
+def wait_for_unmount(folder):
+    """Helpers of the desktop mount something there and need a moment to stop."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        mounts = [line.split()[1] for line in Path("/proc/self/mounts").open()]
+        left = [mount for mount in mounts if mount.startswith(f"{folder}/")]
+        if not left:
+            return
+        time.sleep(0.1)
+    for mount in left:
+        subprocess.run(["fusermount3", "-u", "-z", mount], check=False)
+
+
 def check(name, seen, menu_open=True, **expected):
     for key, value in expected.items():
         actual = seen[key]
@@ -122,6 +136,71 @@ def check(name, seen, menu_open=True, **expected):
     if seen["ellipsized"] or seen["menuOpen"] != menu_open:
         raise SystemExit(f"{name}: a text is cut off or the menu is wrong: {seen}")
     print("ok:", name)
+
+
+def check_full_charge():
+    """A second click cancels it, also with a limit that is not a preset."""
+    seen, changes = run_shell("en", [
+        ["open"], ["preset", "full"], ["wait", 2500], ["preset", "full"],
+        ["wait", 2500], ["press", "KEY_space"], ["press", "KEY_space"],
+    ], ("--level", "70", "--max", "73"))
+    before, full, later, cancelled, refreshed, key_full, key_cancelled = seen
+    normal = {"limit": True, "separator": True, "slider": "73%", "active": [],
+              "subtitle": "Stops at 73%", "notes": "again at 68%"}
+    charging = {"limit": False, "separator": False, "notes": "", "active": ["full"],
+                "message": "the limit of 73% applies again"}
+    check("a custom limit", before, **normal)
+    check("full charge hides the slider", full, **charging)
+    check("and keeps it hidden", later, **charging)
+    check("a second click cancels the full charge", cancelled, **normal)
+    check("and the service agrees", refreshed, **normal)
+    check("the same with the keyboard", key_full, **charging, focus="full")
+    check("and back", key_cancelled, **normal, focus="full")
+    if changes:
+        raise SystemExit("cancelling a full charge must not set limits")
+
+    seen, _ = run_shell("en", [["open"], ["preset", "full"], ["panel"], ["open"]],
+                        ("--level", "70", "--on-battery"))
+    check("full charge on battery", seen[-1], limit=False, separator=True,
+          message="when you connect", active=["full"])
+    if "again at" in seen[-1]["notes"]:
+        raise SystemExit("the line about charging again is still there")
+
+
+def check_colors():
+    """A preset is grey only under the pointer or when chosen with the keyboard."""
+    drag = ["drag", 0.667, 0.999]
+    for name, path, last in (
+        ("straight down", [("long", 0.5, 0.5), ("everyday", 0.5, 0.5),
+                           ("full", 0.5, 0.5), ("slider", 0.667, 0.5)], "full"),
+        ("out to the side", [("everyday", 0.5, 0.5), ("everyday", -0.3, 0.5),
+                             ("slider", -0.3, 0.5), ("slider", 0.667, 0.5)], "everyday"),
+        ("from below", [("menu", 0.5, 1.1), ("slider", 0.667, 0.5)], None),
+    ):
+        seen, _ = run_shell("en", [["open"], *(["move", *step] for step in path), drag,
+                                   ["press", "KEY_Left"], ["wait", 500]],
+                            ("--level", "80"))
+        for (target, x, _), step in zip(path, seen[1:-3], strict=True):
+            on = [target] if target in ("long", "everyday", "full") and x > 0 else []
+            check(f"{name}: pointer at {target} {x}", step, colored=on, hovered=on)
+        check(f"{name}: before the drag", seen[-4], focus=last)
+        check(f"{name}: after the drag", seen[-3], colored=[], focus="slider",
+              subtitle="Stops at 95%")
+        check(f"{name}: the arrow keys move the slider", seen[-1], colored=[],
+              focus="slider", slider="91%")
+
+    # The pointer stays outside.
+    seen, _ = run_shell("en", [
+        ["open"], ["move", "menu", 0.5, 1.1], ["key", "KEY_Up"], ["press", "KEY_Up"],
+        ["press", "KEY_space"], ["press", "KEY_Down"], ["press", "KEY_Down"],
+    ], ("--level", "80"))
+    for step, chosen, active in (
+        (seen[2], "full", ["everyday"]), (seen[3], "everyday", ["everyday"]),
+        (seen[4], "everyday", ["everyday"]), (seen[5], "full", ["everyday"]),
+    ):
+        check(f"keyboard: {step['step']}", step, colored=[chosen], focus=chosen,
+              active=active)
+    check("keyboard: back to the slider", seen[6], colored=[], focus="slider")
 
 
 def main():
@@ -148,6 +227,10 @@ def main():
                             ("--level", "87", "--off"))
         check(f"{lang}: off", seen[-1], subtitle=off[0], message=off[1], notes="",
               active=[], checked=False)
+        seen, _ = run_shell(lang, [["open"], ["preset", "full"], shot(f"full-{lang}")],
+                            ("--level", "62", "--max", "73"))
+        check(f"{lang}: full charge", seen[-1], message="73", active=["full"],
+              limit=False, separator=False, notes="", colored=[])
         for name, options in (
             ("battery", {"service": ("--level", "78", "--on-battery", "--not-admin")}),
             ("not-running", {"service": None, "exit_status": 0}),
@@ -167,9 +250,9 @@ def main():
           if "charger is connected" in drag["message"] else "Charging. It will stop")
     check("key", key, slider="91%")
     check("key: sent after a pause", pause, slider="91%", subtitle="Stops at 91%")
-    check("full charge", full, active=["full"], checked=True)
+    check("full charge", full, active=["full"], checked=True, limit=False)
     check("a preset cancels the full charge", everyday, active=["everyday"],
-          message="above your limit of 80%")
+          message="above your limit of 80%", limit=True, separator=True)
     check("works after disabling and enabling", opened, active=["everyday"])
     if changes != 3:
         raise SystemExit(f"{changes} changes were sent instead of 3")
@@ -187,6 +270,9 @@ def main():
     check("a preset turns it on", preset, subtitle="Stops at 60%", checked=True,
           active=["long"])
     check("the slider turns it on", drag, subtitle="Stops at 80%", checked=True)
+
+    check_full_charge()
+    check_colors()
 
     refused = "could not be saved"
     seen, _ = run_shell("en", [["open"], ["preset", "long"], ["panel"], ["tile"]],

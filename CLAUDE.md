@@ -103,6 +103,9 @@ switch and answered only after the firmware call.
 | Writing the mode (SBCO) | 0.4 to 1.0 s |
 | Battery event after charging was allowed | about 4 s after the write |
 
+The later 0.2.0 build with the faster menu, the on/off switch and the check marks also
+passed, reported by the user.
+
 Not possible to speed up: the write and the battery event. So the service answers before
 the write, and the menu does not wait for the answer.
 
@@ -117,8 +120,9 @@ The sleep and shutdown tests are skipped for now. Do not claim that they work.
 - Does the stop mode survive sleep? (After a reboot or shutdown it does not matter:
   stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
-- The faster menu and turning the limit on and off, also after a reboot. With fake
-  hardware in a separate GNOME Shell 46 it passed on 2026-12-24.
+- Whether "off" survives a reboot.
+- Cancelling a full charge with a second click, and the fix for the preset that stayed
+  grey. With fake hardware in a separate GNOME Shell 46 both passed on 2026-12-24.
 
 The steps are in `docs/hardware-tests.md`.
 
@@ -217,6 +221,13 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
   `daemon.py`, and a test compares both. A refused change goes back to the old value.
 - While the slider is used, nothing in the menu is updated. A refresh without news does
   not touch it either.
+- While a full charge is active, the slider, its separator and the line "Starts charging
+  again" are hidden. A second click on "Charge fully once" sends `on`, which cancels it
+  and keeps the limits, also custom ones.
+- A preset is grey only under the pointer or when chosen with the keyboard. GNOME gives
+  the row under the pointer the key focus and leaves it there. A drag of the slider grabs
+  the input, and GNOME returns the focus afterwards, which made that row active again. So
+  the slider takes the key focus when a drag begins.
 - The active preset has only a check mark, no background: that looks like the hover color.
 - Min is always max minus 5. The slider sends on release, or after a short pause with
   the keyboard or wheel. It asks for the status only while Quick Settings is open.

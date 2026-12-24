@@ -38,6 +38,7 @@ export default class Driver extends Extension {
         const now = () => GLib.get_monotonic_time();
         let tile;
         let released = null;
+        let last = [5, 700]; // of the pointer
 
         const find = () => {
             const error = Main.extensionManager.lookup(uuid)?.error;
@@ -63,6 +64,22 @@ export default class Driver extends Extension {
             await hold?.();
             released = now();
             pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        };
+        // Move in small steps, so that everything on the way sees the pointer.
+        const moveTo = async (actor, fractionX, fractionY) => {
+            const [x, y] = actor.get_transformed_position();
+            const [width, height] = actor.get_transformed_size();
+            const end = [x + width * fractionX, y + height * fractionY];
+            for (let step = 1; step <= 20; step++) {
+                pointer.notify_absolute_motion(now(),
+                    ...last.map((from, i) => from + (end[i] - from) * step / 20));
+                await sleep(12);
+            }
+            last = end;
+        };
+        const press = key => {
+            for (const pressed of [Clutter.KeyState.PRESSED, Clutter.KeyState.RELEASED])
+                keyboard.notify_keyval(now(), Clutter[key], pressed);
         };
         // Milliseconds from the release of the button until the change is on the screen.
         const timeUntil = async (act, condition) => {
@@ -131,8 +148,13 @@ export default class Driver extends Extension {
                 await click(tile._slider, ...args);
             } else if (step === 'key') {
                 tile._slider.grab_key_focus();
-                for (const pressed of [Clutter.KeyState.PRESSED, Clutter.KeyState.RELEASED])
-                    keyboard.notify_keyval(now(), Clutter[args[0]], pressed);
+                press(args[0]);
+            } else if (step === 'press') { // a key, wherever the focus is
+                press(args[0]);
+            } else if (step === 'move') { // a preset, 'slider' or 'menu', then where in it
+                const [target, x, y] = args;
+                await moveTo({slider: tile._slider, menu: tile.menu.box}[target] ??
+                    tile._presets.get(target), x, y);
             } else if (step === 'reenable') {
                 menu.close(false);
                 Main.extensionManager.disableExtension(uuid);
@@ -159,12 +181,19 @@ export default class Driver extends Extension {
                 message: tile._message.text,
                 controls: tile._controls.actor.visible,
                 notes: tile._notes.text,
+                limit: tile._sliderItem.visible,
+                separator: tile._separator.visible,
                 slider: tile._sliderValue.text,
                 active: [...tile._presets].filter(([, item]) =>
                     item.isActive).map(([id]) => id),
                 colored: [...tile._presets].filter(([, item]) =>
                     item.get_theme_node().get_background_color().alpha > 0)
                     .map(([id]) => id),
+                hovered: [...tile._presets].filter(([, item]) =>
+                    item.hover).map(([id]) => id),
+                focus: [...tile._presets].find(([, item]) =>
+                    item.has_key_focus())?.[0] ??
+                    (tile._slider.has_key_focus() ? 'slider' : null),
                 sensitive: tile._slider.reactive,
                 ellipsized: [tile._message, tile._notes].some(label =>
                     label.clutter_text.get_layout().is_ellipsized()),

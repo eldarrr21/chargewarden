@@ -77,6 +77,18 @@ export function activePreset(status) {
     return preset?.id ?? null;
 }
 
+/** The change to send when a preset is clicked. */
+export function presetChange(id, status) {
+    if (id === 'full') // a second click cancels it, "on" keeps the limits
+        return {command: status.full ? 'on' : 'full'};
+    return limitChange(PRESETS.find(preset => preset.id === id).max);
+}
+
+/** The change to send for a new limit. */
+export function limitChange(max) {
+    return {command: 'set', min: max - MIN_GAP, max};
+}
+
 /** Text for a failed change. */
 export function describeFailure(code, t) {
     return t(FAILED_CHANGES[code] ?? 'The limit could not be changed. Please try again.');
@@ -92,7 +104,7 @@ export function describeProblem(code, t) {
 export function describeStatus(status, mayChange, t) {
     const {min, max} = status;
     const notes = [];
-    if (status.enabled)
+    if (status.enabled && !status.full)
         notes.push(t('Starts charging again at {min}%', {min}));
     if (status.enabled && !status.on_ac) {
         notes.push(t('The limit only affects charging. Without the charger, the ' +

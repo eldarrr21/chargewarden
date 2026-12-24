@@ -106,11 +106,12 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         this._presets = new Map();
         for (const {id, max, label} of Messages.PRESETS) {
             const item = new PresetItem(t(label), t('{max}%', {max}),
-                () => this._choosePreset(id, max));
+                () => this._choosePreset(id));
             this._presets.set(id, item);
             this._controls.addMenuItem(item);
         }
-        this._controls.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._separator = new PopupMenu.PopupSeparatorMenuItem();
+        this._controls.addMenuItem(this._separator);
 
         const heading = new St.BoxLayout({x_expand: true});
         heading.add_child(new St.Label({text: t('Stop charging at'), x_expand: true}));
@@ -141,6 +142,10 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         this._slider.connect('drag-begin', () => {
             this._dragging = true;
             this._cancelSliderPause();
+            // The last preset under the mouse still has the key focus. The slider
+            // grabs the input while it is dragged, and afterwards GNOME gives the
+            // focus back to that preset, which would turn it grey.
+            this._slider.grab_key_focus();
         });
         this._slider.connect('drag-end', () => {
             this._dragging = false;
@@ -245,16 +250,9 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         return this._reply.may_change ?? true;
     }
 
-    _choosePreset(id, max) {
+    _choosePreset(id) {
         this._cancelSliderPause();
-        if (id === 'full')
-            this._change({command: 'full'});
-        else
-            this._setMax(max);
-    }
-
-    _setMax(max) {
-        this._change({command: 'set', min: max - Messages.MIN_GAP, max});
+        this._change(Messages.presetChange(id, this._status()));
     }
 
     /** Bring the tile and the menu up to date. Does nothing if nothing changed. */
@@ -287,6 +285,11 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         this._notes.text = texts.notes;
         this._notes.visible = texts.notes !== '';
         this._controls.actor.visible = true;
+        // During a full charge the message says which limit applies afterwards.
+        if (status.full && this._slider.has_key_focus())
+            this.menu.actor.grab_key_focus(); // keeps the keyboard working
+        this._sliderItem.visible = !status.full;
+        this._separator.visible = !status.full || this._notes.visible;
 
         const active = Messages.activePreset(status);
         for (const [id, item] of this._presets) {
@@ -349,7 +352,7 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         const max = this._sliderMax();
         const status = this._status();
         if (max !== status.max || !status.enabled)
-            this._setMax(max);
+            this._change(Messages.limitChange(max));
         else
             this._render();
     }

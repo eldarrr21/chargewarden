@@ -16,7 +16,7 @@ shutdown.
 | 8. Uninstall | passed, 2026-12-24 |
 | 9. The .deb package | passed, 2026-12-24: install, status, remove, reinstall |
 | 10. Update and GNOME menu | partly, 2026-12-24: the update from 0.1.0 kept the limits, and the menu works after logging out and in |
-| 11. Speed, on and off | **not tested** |
+| 11. Speed, on and off | partly, 2026-12-24: the speed, the on/off switch and the check marks are fine. Full charge, grey preset and reboot not tested yet |
 
 The boxes below stay empty, so that the list can be used for other laptops.
 
@@ -147,6 +147,9 @@ connected and follow the log.
       presets quickly. The last one counts
 - [ ] The log shows `firmware call took`, less than a second after `set requested`
       plus the time of the call itself. Write down a few of the times
+- [ ] Set 73% with the slider, then click "Charge fully once" twice: the slider disappears,
+      then comes back with 73%, and `chargewarden status` shows 68 and 73
+- [ ] Move over the presets down to the slider and drag it: no preset stays grey
 - [ ] Drag the slider and hold it for 10 seconds: it does not jump
 - [ ] Click the tile: it turns grey and says "Off". `chargewarden status` shows
       `Limit:     off`, and the battery charges
