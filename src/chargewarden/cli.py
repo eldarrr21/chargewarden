@@ -1,0 +1,94 @@
+"""Command line interface. Talks to the service and never touches the hardware."""
+
+import argparse
+import os
+import sys
+from typing import Any
+
+from chargewarden import __version__, control
+from chargewarden.policy import DEFAULT_MAX, DEFAULT_MIN, MIN_GAP
+
+DRAIN_NOTE = (
+    "Note: min does not stop the battery from draining when unplugged. "
+    "It is the level at which charging starts again."
+)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="chargewarden",
+        description="Limit battery charging to extend battery life.",
+        epilog=DRAIN_NOTE,
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status", help="show the battery, limits and charging state")
+    set_parser = commands.add_parser(
+        "set", help="set both limits, for example: set 75 80", epilog=DRAIN_NOTE
+    )
+    set_parser.add_argument(
+        "min", type=int, help="start charging again at or below this percentage"
+    )
+    set_parser.add_argument(
+        "max",
+        type=int,
+        help=f"stop charging at or above this percentage (at least min + {MIN_GAP})",
+    )
+    commands.add_parser("full", help="charge to 100%% once, then return to the limits")
+    commands.add_parser(
+        "reset",
+        help=f"restore the default limits ({DEFAULT_MIN} and {DEFAULT_MAX}) "
+        "and cancel a full charge",
+    )
+    return parser
+
+
+def format_status(status: dict[str, Any]) -> str:
+    level = "unknown" if status["level"] is None else f"{status['level']}%"
+    lines = [
+        f"Battery:   {level} ({status['battery_status'] or 'unknown'})",
+        f"Charger:   {'connected' if status['on_ac'] else 'not connected'}",
+        f"Limits:    min {status['min']}%, max {status['max']}%",
+        f"Charging:  {_describe_charging(status)}",
+    ]
+    if status["config_error"]:
+        lines.append(f"Problem:   {status['config_error']}; using the defaults")
+    if status["error"]:
+        lines.append(f"Problem:   {status['error']}")
+    return "\n".join(lines)
+
+
+def _describe_charging(status: dict[str, Any]) -> str:
+    if status["full"]:
+        when = "" if status["on_ac"] else " when the charger is connected"
+        return f"to 100% once{when}, then back to the limits"
+    if not status["on_ac"]:
+        return "running on battery"
+    if status["charging"] == "stopped":
+        return f"stopped, starts again at {status['min']}% or below"
+    if status["charging"] == "allowed":
+        return f"allowed, stops at {status['max']}%"
+    return "unknown"
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if os.geteuid() == 0:
+        print("chargewarden: run this command without sudo", file=sys.stderr)
+        return 1
+    arguments = {"min": args.min, "max": args.max} if args.command == "set" else {}
+    try:
+        status = control.request(args.command, **arguments)
+    except control.ControlError as error:
+        print(f"chargewarden: {error}", file=sys.stderr)
+        return 1
+    if args.command == "full" and not status["full"]:
+        print("The battery is already full.")
+    print(format_status(status))
+    if args.command == "set":
+        print(f"\n{DRAIN_NOTE}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

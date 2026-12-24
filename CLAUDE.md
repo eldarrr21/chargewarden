@@ -1,0 +1,123 @@
+# ChargeWarden: battery charge limiter for Linux
+
+Open source app that lets Linux users, Ubuntu first, set a min and max battery
+charge level to extend battery life. The package name is `chargewarden`.
+
+- **Max:** stop charging at or above this level.
+- **Min:** start charging again at or below this level. It does NOT stop the
+  battery from draining when unplugged. Say so clearly in the UI and README.
+- **Goal:** one app for many laptop brands. HP is the first backend. The standard
+  kernel files (ThinkPad, Dell, ASUS and others) come next.
+
+## Test laptop
+
+- HP 255 15.6 inch G10 Notebook PC, board `8BA5`
+- Ubuntu, kernel 7.0.0-44-generic, Secure Boot disabled
+- No `charge_control_*` or `charge_behaviour` files in `/sys/class/power_supply/BAT*/`
+- No battery setting in `hp-bioscfg`
+- `acpi-call-dkms` is installed and provides `/proc/acpi/call`
+
+## HP firmware interface (verified on board 8BA5)
+
+Write the call as text to `/proc/acpi/call`, then read the reply from the same
+file. The reply contains null bytes: strip them. Both steps need root. Hold a
+lock around write plus read, because the file is shared.
+
+| Purpose | Call | Reply |
+|---|---|---|
+| Read mode | `\_SB.WMID.GBCO` | `[0x0, 0x4, {MODE, 0xff, 0x00, 0x00}]` |
+| Stop charging | `\_SB.WMID.SBCO 0 5 0 0` | `[0x0, 0x0, {0x00, 0x00, 0x00, 0x00}]` |
+| Allow charging | `\_SB.WMID.SBCO 0 0 0 0` | expected to start with `[0x0,` (reply not recorded) |
+
+MODE when reading:
+
+- `0x01`: charging allowed and charging (seen on 8BA5)
+- `0x04`: charging stopped (seen on 8BA5)
+- `0x00`: charging allowed (from other projects)
+- `0x02`: usually running on battery (from another project)
+- Anything else: unknown. Do not act on it, log it.
+
+Read values and write values use different numbers. Never write back a value that
+was read.
+
+### Test result, 2026-12-24
+
+| Phase | MODE | status | energy_now |
+|---|---|---|---|
+| Stopped | 0x04 | Not charging, 0 W | 37271000 |
+| Allowed for 3 min | 0x01 | Charging, 7.4 W | 37698000 |
+| Stopped for 3 min | 0x04 | Not charging, 0 W | 37698000 |
+
+### Not tested yet on 8BA5
+
+- Does the stop mode survive unplug and replug, sleep, reboot, shutdown?
+- Does the laptop charge past max while asleep or shut down?
+
+On another HP model, unplugging cleared the stop mode. Do not rely on it staying.
+
+## Safety rules (do not break these)
+
+1. The only `SBCO` mode values allowed anywhere in the code are `0` and `5`.
+   Another project reports that `6` and `7` trigger ship/storage modes that can
+   leave the battery disabled. Enforce this in code and with a test.
+2. Enable the HP backend only on boards in an allowlist. It starts with `8BA5`.
+3. Never write to embedded controller registers directly.
+4. If the battery level can't be read, allow charging.
+5. Stopping, uninstalling or crashing must end with charging allowed
+   (`ExecStopPost` in the systemd unit).
+6. The GUI and CLI never run as root. Only the service touches the hardware.
+7. Tests must never touch `/proc/acpi/call` or real `/sys` files. Use fakes.
+8. **Claude: never run a command that writes to `/proc/acpi/call` or needs sudo
+   yourself. Show it to the user, explain it, and let them run it.**
+
+## Structure
+
+```
+src/chargewarden/policy.py            pure decision logic
+src/chargewarden/backends/base.py     is_supported(), get_status(), apply()
+src/chargewarden/backends/hp_acpi.py  HP backend
+src/chargewarden/backends/sysfs.py    standard kernel files (later)
+src/chargewarden/config.py            load, validate, save
+src/chargewarden/daemon.py            main loop
+src/chargewarden/cli.py               status, set, full, reset
+packaging/                         systemd unit, install and uninstall, .deb
+tests/
+```
+
+Python 3, standard library only for the service and CLI. GTK4 with libadwaita for
+the later GUI. Config in `/etc/chargewarden/config.toml`.
+
+## Behaviour
+
+- Defaults: min 75, max 80. Require `min <= max - 5`.
+- On AC and level >= max: STOP. Level <= min: ALLOW. In between: KEEP.
+- KEEP needs a remembered state. After a start with a level between min and max,
+  use the mode the firmware reports.
+- On battery: no action needed.
+- Check every 20 to 30 seconds. Apply the wanted mode again at start, after
+  resume, when the charger is reconnected, and when the read mode differs.
+- Before sleep: decide after the sleep test. Option: stop charging before sleep.
+- `full` allows one charge to 100 percent, then returns to the limits.
+- Warn if TLP or GNOME's own charge limit is active, once the sysfs backend exists.
+
+## Milestones
+
+1. `policy.py` with tests for exactly min, exactly max and in between
+2. HP backend with a fake call file in the tests
+3. Config, daemon, systemd unit
+4. CLI
+5. Install and uninstall scripts, then the open sleep, replug, reboot and shutdown
+   tests on the real laptop
+6. README, license, GitHub Actions, .deb
+7. sysfs backend, then the GUI
+8. Propose board `8BA5` for the charge control list in the Linux `hp-wmi` driver
+
+Finish and test one milestone before starting the next.
+
+## Related projects
+
+- https://github.com/kralonur/hp-charge-limit-rs (HP, Rust, GUI, MIT/Apache)
+- https://github.com/zarmeza/hp-charge-limit (HP, Bash, no license file found: do not copy code)
+- https://github.com/shidqifa1/hp14s-batcare (HP 14s, no license file found: do not copy code)
+- https://github.com/ooooze/batctl (many brands, terminal, MIT)
+- Kernel: `drivers/platform/x86/hp/hp-wmi.c`, charge control since Linux 7.4

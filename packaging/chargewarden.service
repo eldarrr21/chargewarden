@@ -1,0 +1,41 @@
+[Unit]
+Description=ChargeWarden battery charge limiter
+Wants=modprobe@acpi_call.service
+After=modprobe@acpi_call.service
+
+[Service]
+Type=notify
+Environment=PYTHONPATH=/usr/lib/chargewarden
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m chargewarden.daemon
+# Runs after every kind of stop, including a crash or kill: always end with
+# charging allowed.
+ExecStopPost=/usr/bin/python3 -m chargewarden.daemon --release
+
+Restart=on-failure
+RestartSec=5
+# Exit code 3: this laptop is not supported.
+RestartPreventExitStatus=3
+# A service that hangs is killed, which also runs ExecStopPost.
+WatchdogSec=120
+
+ConfigurationDirectory=chargewarden
+RuntimeDirectory=chargewarden
+
+# Do not add ProtectKernelTunables or ProcSubset: they block /proc/acpi/call.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
