@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+LIB_DIR=/usr/lib/chargewarden
+PYTHON=/usr/bin/python3
+RUNNING_SYSTEMD=/run/systemd/system
+
+# Stopping the service allows charging. After an update, postinst starts it again.
+if [ -d "$RUNNING_SYSTEMD" ]; then
+    deb-systemd-invoke stop chargewarden.service
+fi
+
+# Before the program is gone, allow charging once more and check the result.
+if [ "$1" = remove ]; then
+    modprobe acpi_call 2>/dev/null || true
+    if ! PYTHONPATH="$LIB_DIR" "$PYTHON" -B -m chargewarden.daemon --release; then
+        # Do not block the removal: it could then fail forever.
+        echo "chargewarden: could not make sure that charging is allowed." >&2
+        echo "If the battery does not charge, reconnect the charger." >&2
+    fi
+fi

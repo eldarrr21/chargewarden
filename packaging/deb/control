@@ -1,0 +1,14 @@
+Package: chargewarden
+Version: @VERSION@
+Architecture: all
+Maintainer: eldarrr21 <261890969+eldarrr21@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: acpi-call-dkms, init-system-helpers, kmod, python3 (>= 3.11), systemd
+Section: utils
+Priority: optional
+Description: battery charge limiter for Linux laptops
+ Stops charging at a maximum level and starts again at a minimum level, to
+ extend battery life. The minimum does not stop the battery from draining when
+ unplugged.
+ .
+ Only the HP 255 G10 (board 8BA5) is supported so far.

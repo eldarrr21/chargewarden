@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+LOCAL_LIB=/usr/local/lib/chargewarden
+CONFIG_DIR=/etc/chargewarden
+RUNNING_SYSTEMD=/run/systemd/system
+
+case "$1" in
+    remove)
+        # Already here and not only on purge: packaging/install.sh may be used
+        # next and needs the same links.
+        if command -v deb-systemd-helper >/dev/null; then
+            deb-systemd-helper purge chargewarden.service \
+                chargewarden-resume.service >/dev/null
+        fi
+        if [ -d "$RUNNING_SYSTEMD" ]; then
+            systemctl daemon-reload
+        fi
+        ;;
+    purge)
+        # A version from packaging/install.sh uses the same settings.
+        if [ ! -e "$LOCAL_LIB" ]; then
+            rm -rf "$CONFIG_DIR"
+        fi
+        ;;
+esac

@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "chargewarden"
 version = "0.1.0"
 description = "Battery charge limiter for Linux laptops"
+readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = []
 

@@ -71,10 +71,20 @@ time the firmware reported charging allowed right after the charger was connecte
 and a single write stopped it again. The checks after 2 and 5 seconds found nothing
 to correct.
 
+### Install, crash and reboot on real hardware, board 8BA5, 2026-12-24
+
+Passed: installing with `packaging/install.sh`, a killed service (charging is allowed,
+then the service starts again), and a reboot (the service starts by itself and applies
+the limits).
+
 ### Not tested yet on 8BA5
 
-- Does the stop mode survive sleep, reboot, shutdown?
+The sleep and shutdown tests are skipped for now. Do not claim that they work.
+
+- Does the stop mode survive sleep? (After a reboot or shutdown it does not matter:
+  stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
+- Installing, updating and removing the .deb package on the real laptop
 
 The steps are in `docs/hardware-tests.md`.
 
@@ -108,13 +118,22 @@ src/chargewarden/uevents.py           battery and charger events from the kernel
 src/chargewarden/control.py           socket between the service and the CLI
 src/chargewarden/daemon.py            main loop
 src/chargewarden/cli.py               status, set, full, reset
-packaging/                            systemd units, install and uninstall, .deb
+packaging/                            systemd units, install and uninstall
+packaging/build-deb.sh, packaging/deb/  .deb package, built with dpkg-deb only
+.github/                              tests, .deb on version tags, issue template
 docs/hardware-tests.md                checklist for the real laptop
 tests/
 ```
 
 Python 3, standard library only for the service and CLI. GTK4 with libadwaita for
 the later GUI. Config in `/etc/chargewarden/config.toml`.
+
+## Packaging
+
+- `install.sh` uses `/usr/local` and `/etc/systemd/system`, the .deb uses `/usr`. Both
+  use `/etc/chargewarden`. Each refuses to install next to the other.
+- The version is in `src/chargewarden/__init__.py` and `pyproject.toml`. A tag `vX.Y.Z`
+  must match it. It creates a draft release, which is published by hand.
 
 ## Behaviour
 

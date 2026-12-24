@@ -10,6 +10,7 @@ BIN_FILE=/usr/local/bin/chargewarden
 UNIT_DIR=/etc/systemd/system
 RUN_DIR=/run/chargewarden
 CONFIG_DIR=/etc/chargewarden
+PACKAGE_DIR=/usr/lib/chargewarden
 
 fail() {
     echo "uninstall: $*" >&2
@@ -17,6 +18,8 @@ fail() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "please run this with sudo"
+[ ! -e "$PACKAGE_DIR" ] ||
+    fail "the .deb package is installed. Remove it with: sudo apt remove chargewarden"
 case "${1:-}" in
     "" | --force) ;;
     *) fail "unknown option: $1" ;;

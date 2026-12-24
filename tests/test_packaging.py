@@ -1,13 +1,15 @@
 """Run the install scripts against a temporary folder with fake system commands."""
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
-from chargewarden import daemon
+from chargewarden import __version__, daemon
 
 PROJECT = Path(__file__).parents[1]
 PACKAGING = PROJECT / "packaging"
@@ -20,7 +22,7 @@ echo "{name} $*" >> "{log}"
 
 
 @unittest.skipIf(os.geteuid() == 0, "never run the scripts as root in a test")
-class ScriptTest(unittest.TestCase):
+class ScriptCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -35,10 +37,13 @@ class ScriptTest(unittest.TestCase):
             folder.mkdir(parents=True)
         (self.config / "config.toml").write_text("min = 60\n")
         (self.root / "project/src").symlink_to(PROJECT / "src")
-        for file in PACKAGING.iterdir():
+        self.package = self.root / "usr/lib/chargewarden"
+        for file in [*PACKAGING.glob("*.*"), PACKAGING / "chargewarden",
+                     *(PACKAGING / "deb").iterdir()]:
             text = file.read_text()
-            if file.suffix == ".sh":
-                for path in ("/usr/local/", "/etc/", "/run/", "/usr/bin/python3"):
+            if file.suffix == ".sh" or file.parent.name == "deb":
+                for path in ("/usr/local/", "/usr/lib/", "/etc/", "/run/",
+                             "/usr/bin/python3"):
                     text = text.replace(f"={path}", f"={self.root}{path}")
             copy = self.root / "project/packaging" / file.name
             copy.write_text(text)
@@ -66,6 +71,8 @@ class ScriptTest(unittest.TestCase):
         self.calls = self.log.read_text().splitlines()
         return result
 
+
+class ScriptTest(ScriptCase):
     def test_install_and_update(self):
         for _ in range(2):
             result = self.run_script("install.sh")
@@ -113,6 +120,95 @@ class ScriptTest(unittest.TestCase):
         self.assertTrue((self.units / "chargewarden.service").exists())
         self.assertEqual(self.run_script("uninstall.sh", "--force").returncode, 0)
         self.assertFalse(self.lib.exists())
+
+    def test_scripts_leave_an_installed_package_alone(self):
+        self.package.mkdir(parents=True)
+        for script in ("install.sh", "uninstall.sh"):
+            with self.subTest(script):
+                result = self.run_script(script)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("apt remove", result.stderr)
+                self.assertEqual(self.calls, ["id -u"])
+
+
+class MaintainerScriptTest(ScriptCase):
+    def setUp(self):
+        super().setUp()
+        (self.root / "run/systemd/system").mkdir(parents=True)
+        self.fake("deb-systemd-helper")
+        self.fake("deb-systemd-invoke")
+
+    def test_preinst_refuses_next_to_install_sh(self):
+        self.assertEqual(self.run_script("preinst", "install").returncode, 0)
+        self.run_script("install.sh")
+        for action in ("install", "upgrade"):
+            result = self.run_script("preinst", action)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("uninstall.sh", result.stderr)
+        self.run_script("uninstall.sh")
+        self.assertEqual(self.run_script("preinst", "install").returncode, 0)
+
+    def test_postinst_starts_the_service_and_tolerates_a_failure(self):
+        for body in ("", "exit 1"):
+            self.fake("deb-systemd-invoke", body)
+            result = self.run_script("postinst", "configure")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self.calls[-1], "deb-systemd-invoke start chargewarden.service"
+            )
+
+    def test_prerm_allows_charging(self):
+        stop = "deb-systemd-invoke stop chargewarden.service"
+        release = "python3 -B -m chargewarden.daemon --release"
+        self.assertEqual(self.run_script("prerm", "upgrade").returncode, 0)
+        self.assertEqual(self.calls, [stop])
+        for body in ("", "exit 1"):
+            self.fake("python3", body, self.python)
+            result = self.run_script("prerm", "remove")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.calls, [stop, "modprobe acpi_call", release])
+            self.assertEqual("reconnect the charger" in result.stderr, bool(body))
+
+    def test_purge_keeps_settings_that_install_sh_still_uses(self):
+        self.run_script("postrm", "remove")
+        self.assertTrue(self.config.exists())
+        self.lib.mkdir()
+        self.run_script("postrm", "purge")
+        self.assertTrue(self.config.exists())
+        self.lib.rmdir()
+        self.run_script("postrm", "purge")
+        self.assertFalse(self.config.exists())
+
+
+@unittest.skipUnless(shutil.which("dpkg-deb"), "needs dpkg-deb")
+class DebTest(unittest.TestCase):
+    def test_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([PACKAGING / "build-deb.sh", tmp], check=True,
+                           capture_output=True, timeout=60)
+            deb = Path(tmp) / f"chargewarden_{__version__}_all.deb"
+            depends = subprocess.run(["dpkg-deb", "-f", deb, "Depends"], check=True,
+                                     capture_output=True, text=True).stdout
+            self.assertIn("acpi-call-dkms", depends)
+            root = Path(tmp) / "root"
+            subprocess.run(["dpkg-deb", "-x", deb, root], check=True)
+            files = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+            modules = {f"usr/lib/chargewarden/{p.relative_to(PROJECT / 'src')}"
+                       for p in (PROJECT / "src").rglob("*.py")}
+            self.assertEqual(files, modules | {
+                "usr/bin/chargewarden",
+                "usr/lib/systemd/system/chargewarden.service",
+                "usr/lib/systemd/system/chargewarden-resume.service",
+                "usr/share/doc/chargewarden/README.md",
+                "usr/share/doc/chargewarden/copyright",
+            })
+            for file in files - {"usr/share/doc/chargewarden/README.md"}:
+                self.assertNotIn("/usr/local", (root / file).read_text(), file)
+            self.assertTrue(os.access(root / "usr/bin/chargewarden", os.X_OK))
+
+    def test_versions_match(self):
+        project = tomllib.loads((PROJECT / "pyproject.toml").read_text())["project"]
+        self.assertEqual(project["version"], __version__)
 
 
 class UnitFileTest(unittest.TestCase):

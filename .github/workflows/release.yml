@@ -1,0 +1,27 @@
+name: Build .deb
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # to create the draft release
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the tests
+        run: python3 -m unittest discover -s tests
+        env:
+          PYTHONPATH: src
+      - name: Build
+        run: packaging/build-deb.sh
+      - name: Check that the tag matches the version
+        run: test -f "dist/chargewarden_${GITHUB_REF_NAME#v}_all.deb"
+      # A draft is only visible to maintainers until someone publishes it.
+      - name: Create a draft release with the package
+        run: gh release create "$GITHUB_REF_NAME" dist/*.deb --draft --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

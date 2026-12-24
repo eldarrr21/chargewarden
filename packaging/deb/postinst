@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+RUNNING_SYSTEMD=/run/systemd/system
+
+case "$1" in
+    configure | abort-upgrade | abort-remove | abort-deconfigure) ;;
+    *) exit 0 ;;
+esac
+
+# An update keeps a service disabled if the user disabled it.
+for unit in chargewarden.service chargewarden-resume.service; do
+    if deb-systemd-helper --quiet was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit" >/dev/null
+    else
+        deb-systemd-helper update-state "$unit" >/dev/null
+    fi
+done
+
+if [ -d "$RUNNING_SYSTEMD" ]; then
+    systemctl daemon-reload
+    # Not a reason to fail: the laptop may be unsupported, or the kernel module
+    # may only work after a reboot.
+    if ! deb-systemd-invoke start chargewarden.service; then
+        echo "chargewarden: the service did not start. The reason is in:" >&2
+        echo "  journalctl -u chargewarden" >&2
+    fi
+fi

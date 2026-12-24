@@ -1,0 +1,71 @@
+name: Report a laptop
+description: Tell us about a laptop that ChargeWarden does not support yet
+title: "Laptop: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! All commands below only read information.
+
+        **Please do not write to `/proc/acpi/call` to try things out.** Some
+        firmware calls can leave the battery disabled.
+
+        Do not post serial numbers or complete `dmidecode` output.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: "`cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name`"
+      placeholder: HP 255 15.6 inch G10 Notebook PC
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: Board name
+      description: "`cat /sys/class/dmi/id/board_name`"
+      placeholder: 8BA5
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel version
+      description: "`uname -r`"
+      placeholder: 7.0.0-44-generic
+    validations:
+      required: true
+  - type: input
+    id: distribution
+    attributes:
+      label: Distribution
+      placeholder: Ubuntu 24.04
+  - type: textarea
+    id: kernel-files
+    attributes:
+      label: Charge control in the kernel
+      description: |
+        Shows whether the kernel can already limit charging. No output is a useful answer too.
+        ```
+        grep -s . /sys/class/power_supply/BAT*/charge_{control_*,behaviour,types}
+        ls /sys/class/firmware-attributes/*/attributes 2>/dev/null | grep -iE 'batt|charg'
+        ```
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: hp-firmware
+    attributes:
+      label: "HP only: firmware methods"
+      description: |
+        Lists the firmware tables that mention the methods ChargeWarden uses. It
+        needs sudo because only root may read these tables. It does not call the methods.
+        ```
+        sudo grep -lE 'GBCO|SBCO' -r /sys/firmware/acpi/tables
+        ```
+      render: text
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: For example, a battery setting in the BIOS or in the maker's Windows app.

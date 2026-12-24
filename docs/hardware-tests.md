@@ -4,6 +4,22 @@ For board 8BA5, after `sudo packaging/install.sh`. Write down what you see: some
 results are unknown, and those decide what the app has to do before sleep and
 shutdown.
 
+## Results
+
+| Test | Board 8BA5 |
+|---|---|
+| 1. After installing | passed, 2026-12-24 |
+| 2. Killed service | passed, 2026-12-24 (optional hang test: no result recorded) |
+| 3. to 5. Sleep | **not tested** |
+| 6. Reboot | passed, 2026-12-24 |
+| 7. Shutdown | **not tested** |
+| 8. Uninstall | no result recorded |
+| 9. The .deb package | **not tested** |
+
+The boxes below stay empty, so that the list can be used for other laptops.
+
+## Before you start
+
 Follow the log in a second terminal:
 
     journalctl -u chargewarden -f -o short-precise
@@ -83,3 +99,16 @@ Start in the stopped state.
 - [ ] The battery charges
 - [ ] `systemctl status chargewarden` says that the unit could not be found
 - [ ] Install again if you want to keep using it
+
+## 9. The .deb package
+
+Start with the version from `install.sh` installed, in the stopped state.
+
+- [ ] `packaging/build-deb.sh`, then `sudo apt install ./dist/chargewarden_*_all.deb`:
+      refuses and points to `uninstall.sh`. The installed version still works
+- [ ] `sudo packaging/uninstall.sh`, then install the package again: works
+- [ ] `chargewarden status` shows your earlier limits and no `Problem:` line
+- [ ] `systemctl is-enabled chargewarden chargewarden-resume` says `enabled` twice
+- [ ] `sudo packaging/install.sh` refuses
+- [ ] `sudo apt remove chargewarden`: the output shows `charging allowed`, and the
+      battery charges

@@ -7,6 +7,7 @@ PYTHON=/usr/bin/python3
 LIB_DIR=/usr/local/lib/chargewarden
 BIN_FILE=/usr/local/bin/chargewarden
 UNIT_DIR=/etc/systemd/system
+PACKAGE_DIR=/usr/lib/chargewarden
 
 fail() {
     echo "install: $*" >&2
@@ -17,6 +18,8 @@ cd "$(dirname "$0")/.."
 
 # 1. Check everything before changing anything.
 [ "$(id -u)" -eq 0 ] || fail "please run this with sudo"
+[ ! -e "$PACKAGE_DIR" ] ||
+    fail "the .deb package is installed. Remove it first: sudo apt remove chargewarden"
 "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
     fail "Python 3.11 or newer is needed"
 modprobe acpi_call ||

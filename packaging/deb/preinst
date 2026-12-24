@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+LOCAL_LIB=/usr/local/lib/chargewarden
+
+# Files from packaging/install.sh would take precedence over the package.
+case "$1" in
+    install | upgrade)
+        if [ -e "$LOCAL_LIB" ]; then
+            echo "chargewarden: a version from packaging/install.sh is installed." >&2
+            echo "Remove it first with: sudo packaging/uninstall.sh" >&2
+            echo "Your settings are kept." >&2
+            exit 1
+        fi
+        ;;
+esac
