@@ -14,10 +14,15 @@ ROOT="$TMP/root"
 LIB="$ROOT/usr/lib/chargewarden/chargewarden"
 UNITS="$ROOT/usr/lib/systemd/system"
 DOC="$ROOT/usr/share/doc/chargewarden"
+EXTENSION="$ROOT/usr/share/gnome-shell/extensions/chargewarden@eldarrr21.github.io"
 
-install -d "$ROOT/DEBIAN" "$ROOT/usr/bin" "$LIB/backends" "$UNITS" "$DOC"
+install -d "$ROOT/DEBIAN" "$ROOT/usr/bin" "$LIB/backends" "$UNITS" "$DOC" \
+    "$EXTENSION/icons"
 install -m 644 src/chargewarden/*.py "$LIB/"
 install -m 644 src/chargewarden/backends/*.py "$LIB/backends/"
+install -m 644 extension/*.js extension/metadata.json extension/stylesheet.css \
+    "$EXTENSION/"
+install -m 644 extension/icons/*.svg "$EXTENSION/icons/"
 install -m 644 README.md "$DOC/"
 install -m 644 LICENSE "$DOC/copyright"
 install -m 644 packaging/chargewarden-resume.service "$UNITS/"

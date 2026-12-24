@@ -94,6 +94,8 @@ The sleep and shutdown tests are skipped for now. Do not claim that they work.
   stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
 - Updating the .deb package to a newer version on the real laptop
+- The GNOME extension with the real service. With fake hardware in a separate GNOME
+  Shell 46 it passed on 2026-12-24.
 
 The steps are in `docs/hardware-tests.md`.
 
@@ -124,25 +126,28 @@ src/chargewarden/backends/sysfs.py    standard kernel files (later)
 src/chargewarden/config.py            load, validate, save
 src/chargewarden/power.py             battery level and charger state
 src/chargewarden/uevents.py           battery and charger events from the kernel
-src/chargewarden/control.py           socket between the service and the CLI
+src/chargewarden/control.py           socket between the service and its clients
 src/chargewarden/daemon.py            main loop
 src/chargewarden/cli.py               status, set, full, reset
+extension/                            GNOME Shell extension, only in the .deb
 packaging/                            systemd units, install and uninstall
 packaging/build-deb.sh, packaging/deb/  .deb package, built with dpkg-deb only
 .github/                              tests, .deb on version tags, issue template
 docs/hardware-tests.md                checklist for the real laptop
 tests/
+tests/extension/try_in_shell.py       the menu in a separate GNOME Shell, fake hardware
 ```
 
 Python 3, standard library only for the service and CLI. GTK4 with libadwaita for
-the later GUI. Config in `/etc/chargewarden/config.toml`.
+a later GUI. Config in `/etc/chargewarden/config.toml`.
 
 ## Packaging
 
 - `install.sh` uses `/usr/local` and `/etc/systemd/system`, the .deb uses `/usr`. Both
   use `/etc/chargewarden`. Each refuses to install next to the other.
-- The version is in `src/chargewarden/__init__.py` and `pyproject.toml`. A tag `vX.Y.Z`
-  must match it. It creates a draft release, which is published by hand.
+- The version is in `src/chargewarden/__init__.py`, `pyproject.toml` and
+  `extension/metadata.json`. A tag `vX.Y.Z` must match it. It creates a draft
+  release, which is published by hand.
 
 ## Behaviour
 
@@ -169,8 +174,20 @@ the later GUI. Config in `/etc/chargewarden/config.toml`.
 - After `set`, `full` and `reset` the CLI waits up to 5 seconds for the battery
   status to match.
 - Before sleep: decide after the sleep test. Option: stop charging before sleep.
-- `full` allows one charge to 100 percent, then returns to the limits.
+- `full` allows one charge to 100 percent, then returns to the limits. `set` and
+  `reset` cancel it.
 - Warn if TLP or GNOME's own charge limit is active, once the sysfs backend exists.
+
+## GNOME extension
+
+- GNOME 46 only. One "Battery limit" tile in Quick Settings, no icon in the top bar,
+  and GNOME's own battery button stays as it is.
+- Only talks to the control socket, asynchronously. The one exception: it reads the exit
+  code of the service from systemd, to recognise an unsupported laptop.
+- Min is always max minus 5. The slider sends on release, or after a short pause with
+  the keyboard or wheel. It asks for the status only while Quick Settings is open.
+- Texts are in `translations.js` (English and German), not gettext, so that the .deb
+  still builds with `dpkg-deb` only.
 
 ## Milestones
 
@@ -181,8 +198,9 @@ the later GUI. Config in `/etc/chargewarden/config.toml`.
 5. Install and uninstall scripts, then the open sleep, replug, reboot and shutdown
    tests on the real laptop
 6. README, license, GitHub Actions, .deb
-7. sysfs backend, then the GUI
-8. Propose board `8BA5` for the charge control list in the Linux `hp-wmi` driver
+7. GNOME Shell extension (v0.2.0)
+8. sysfs backend, then the GUI
+9. Propose board `8BA5` for the charge control list in the Linux `hp-wmi` driver
 
 Finish and test one milestone before starting the next.
 

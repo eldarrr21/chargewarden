@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Install GJS for the extension tests
+        run: sudo apt-get update && sudo apt-get install -y gjs
       - name: Run the tests
         run: python3 -m unittest discover -s tests
         env:

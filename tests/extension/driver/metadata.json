@@ -1,0 +1,6 @@
+{
+  "uuid": "driver@chargewarden.test",
+  "name": "ChargeWarden test driver",
+  "description": "Opens the menu, uses it and saves screenshots. Only for try_in_shell.py.",
+  "shell-version": ["46"]
+}

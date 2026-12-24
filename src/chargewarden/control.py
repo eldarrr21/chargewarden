@@ -1,6 +1,8 @@
-"""Local socket between the service and the CLI (later also the GUI).
+"""Local socket between the service and its clients: the CLI and the GNOME extension.
 
-One connection carries one JSON request and one JSON reply. Any local user can
+One connection carries one JSON request and one JSON reply:
+{"status": {...}, "may_change": true} or {"error": "text", "code": "not-admin"}.
+Clients that translate messages use the code. Any local user can
 connect, so nothing in a request is trusted: who is asking comes from the kernel.
 """
 
@@ -105,15 +107,17 @@ def _answer(data: bytes, uid: int, daemon: "Daemon") -> dict[str, Any]:
     except (ValueError, RecursionError):
         message = None
     if not isinstance(message, dict):
-        return {"error": "invalid request"}
+        return _error("invalid-request", "invalid request")
 
     command = message.get("command")
     if command == "status":
-        return {"status": daemon.status()}
+        return {"status": daemon.status(), "may_change": is_admin(uid)}
     if command not in ("set", "full", "reset"):
-        return {"error": "unknown command"}
+        return _error("unknown-command", "unknown command")
     if not is_admin(uid):
-        return {"error": f"only members of the {ADMIN_GROUP!r} group can change this"}
+        return _error(
+            "not-admin", f"only members of the {ADMIN_GROUP!r} group can change this"
+        )
     try:
         if command == "set":
             daemon.set_limits(Limits(min=message.get("min"), max=message.get("max")))
@@ -122,8 +126,12 @@ def _answer(data: bytes, uid: int, daemon: "Daemon") -> dict[str, Any]:
         else:
             daemon.reset()
     except ValueError as error:
-        return {"error": str(error)}
+        return _error("invalid-limits", str(error))
     except OSError as error:
-        return {"error": f"could not save the settings: {error}"}
+        return _error("save-failed", f"could not save the settings: {error}")
     log.info("%s requested by user id %d", command, uid)
-    return {"status": daemon.status()}
+    return {"status": daemon.status(), "may_change": True}
+
+
+def _error(code: str, text: str) -> dict[str, Any]:
+    return {"error": text, "code": code}

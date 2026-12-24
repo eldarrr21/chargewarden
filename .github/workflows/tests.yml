@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
+      - name: Install GJS for the extension tests
+        run: sudo apt-get update && sudo apt-get install -y gjs
       - run: python3 -m unittest discover -s tests
         env:
           PYTHONPATH: src

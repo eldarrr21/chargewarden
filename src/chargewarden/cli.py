@@ -28,7 +28,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="show the battery, limits and charging state")
     set_parser = commands.add_parser(
-        "set", help="set both limits, for example: set 75 80", epilog=DRAIN_NOTE
+        "set",
+        help="set both limits, for example: set 75 80. Cancels a full charge",
+        epilog=DRAIN_NOTE,
     )
     set_parser.add_argument(
         "min", type=int, help="start charging again at or below this percentage"

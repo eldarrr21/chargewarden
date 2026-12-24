@@ -1,0 +1,17 @@
+.chargewarden-message {
+    padding: 6px 12px 12px;
+}
+
+.chargewarden-active {
+    background-color: rgba(128, 128, 128, 0.25);
+    font-weight: bold;
+}
+
+.chargewarden-slider-box {
+    spacing: 6px;
+}
+
+.chargewarden-small {
+    font-size: 0.9em;
+    padding: 0 12px 6px;
+}

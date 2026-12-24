@@ -101,6 +101,26 @@ class AdminTest(ControlTestCase):
         )
         self.assertEqual(config.load(self.config_path), Limits())
 
+    def test_set_cancels_a_full_charge(self):
+        self.power.level = 88
+        for limits in ({"min": 75, "max": 80}, {"min": 55, "max": 60}):
+            self.request("full")
+            self.assertIs(self.backend.mode, ChargeMode.ALLOWED)
+            self.assertFalse(self.request("set", **limits)["full"])
+            self.assertIs(self.backend.mode, ChargeMode.STOPPED)
+
+    def test_replies_for_clients_that_translate(self):
+        self.assertIs(self.send_raw(b'{"command": "status"}')["may_change"], True)
+        self.assertIs(self.send_raw(b'{"command": "full"}')["may_change"], True)
+        for data, code in (
+            (b"junk", "invalid-request"),
+            (b'{"command": "x"}', "unknown-command"),
+            (b'{"command": "set", "min": 79, "max": 80}', "invalid-limits"),
+        ):
+            self.assertEqual(self.send_raw(data)["code"], code)
+        with mock.patch.object(config, "save", side_effect=OSError("disk full")):
+            self.assertEqual(self.send_raw(b'{"command": "reset"}')["code"], "save-failed")
+
     def test_bad_messages_do_not_stop_the_service(self):
         for data in (b"junk", b"\xff", b"[]", b"{}", b"[" * 4000, b'{"command": []}'):
             with self.subTest(data=data[:20]):
@@ -117,7 +137,8 @@ class OtherUserTest(ControlTestCase):
     admin = False
 
     def test_can_only_read(self):
-        self.request("status")
+        self.assertIs(self.send_raw(b'{"command": "status"}')["may_change"], False)
+        self.assertEqual(self.send_raw(b'{"command": "full"}')["code"], "not-admin")
         for command, arguments in (
             ("set", {"min": 50, "max": 60}), ("full", {}), ("reset", {}),
         ):

@@ -10,6 +10,10 @@ plugged in, ChargeWarden stops charging at a level you choose, 80% by default.
 > Ubuntu 24.04.** ChargeWarden refuses to control any other board. You can
 > [report your laptop](#report-another-laptop).
 
+| English | German |
+|---|---|
+| ![Menu in English: the battery is protected, charging is paused at 80%](docs/images/menu-en.png) | ![The same menu in German](docs/images/menu-de.png) |
+
 ## What min and max mean
 
 - **Max:** charging stops at or above this level.
@@ -58,6 +62,45 @@ Run `sudo packaging/uninstall.sh`, then install the package. Your settings are k
 If the terminal then still looks for `/usr/local/bin/chargewarden`, run `hash -r` or
 open a new terminal.
 
+## Menu in the top right corner
+
+The .deb package contains an extension for GNOME that adds a "Battery limit" tile to
+the Quick Settings menu, in English and German.
+
+**The menu needs GNOME 46, which is part of Ubuntu 24.04.** On other GNOME versions
+and other desktops, the service and the commands below still work without it. To see
+your version, run `gnome-shell --version`.
+
+To turn it on after installing the package:
+
+1. Log out and log in again, so that GNOME finds the extension.
+2. Run this in a terminal, without `sudo`:
+
+       gnome-extensions enable chargewarden@eldarrr21.github.io
+
+   Or open the Extensions app and switch on ChargeWarden. The app is in the package
+   `gnome-shell-extension-prefs`.
+
+Each user of the laptop does this once. After an update of the package, log out and
+in again to get the new version of the menu.
+
+Click the tile to open its menu:
+
+- **Longest battery life** stops at 60%, **Everyday** at 80%.
+- **Charge fully once** charges to 100%, then the previous limit applies again.
+  Choosing another limit cancels it.
+- The slider sets any limit from 50% to 95%. The menu always sets min to 5 below max.
+  Use `chargewarden set` for other combinations.
+
+If the battery is above the limit you choose, charging is paused. The battery only goes
+down when you use the laptop without the charger:
+
+| English | German |
+|---|---|
+| ![Menu in English: the battery is at 87%, above the limit of 60%](docs/images/above-limit-en.png) | ![The same menu in German](docs/images/above-limit-de.png) |
+
+Changing the limit needs a user in the `sudo` group, as with the commands.
+
 ## Commands
 
 Run them without `sudo`. Every user can see the status. Changing something needs a
@@ -66,7 +109,7 @@ user in the `sudo` group.
 | Command | What it does |
 |---|---|
 | `chargewarden status` | Show the battery, the limits and the charging state |
-| `chargewarden set 75 80` | Set min and max |
+| `chargewarden set 75 80` | Set min and max, and cancel a full charge |
 | `chargewarden full` | Charge to 100% once, then return to the limits |
 | `chargewarden reset` | Go back to 75 and 80, and cancel a full charge |
 
@@ -96,7 +139,7 @@ look at the log of the service:
 - After you connect the charger, the battery may charge for a moment before
   ChargeWarden stops it again.
 - Laptops with two batteries are not supported.
-- There is no graphical interface yet.
+- The menu only works with GNOME 46, and `install.sh` does not install it.
 
 ## Uninstall
 
@@ -138,6 +181,12 @@ The service and the commands use only the Python standard library. The tests nev
 touch the hardware:
 
     PYTHONPATH=src python3 -m unittest discover -s tests
+
+The tests of the GNOME extension need `gjs` and are skipped without it. To try the
+whole menu with fake hardware in a separate, invisible GNOME Shell 46, and to save new
+screenshots:
+
+    python3 tests/extension/try_in_shell.py OUTPUT_DIR
 
 `packaging/build-deb.sh` builds the package in `dist/`. Pushing a tag such as `v0.1.0`
 builds it on GitHub and adds it to a draft release. The tag must match the version in

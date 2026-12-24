@@ -64,7 +64,7 @@ class Daemon:
         self._last_error: str | None = None
 
     def status(self) -> dict[str, Any]:
-        """The current state for the CLI. Makes no firmware call."""
+        """The current state for clients. Makes no firmware call."""
         reading = self._power.read()
         return {
             "level": reading.level,
@@ -79,12 +79,17 @@ class Daemon:
         }
 
     def set_limits(self, limits: Limits) -> None:
-        """Save and use new limits. If saving fails, nothing changes.
+        """Save and use new limits, and cancel a full charge.
+
+        If saving fails, nothing changes.
 
         Below the new max, changed limits allow charging right away instead of
         keeping an earlier stop until the level drops to min.
         """
         config.save(limits, self._config_path)
+        if self.full:
+            log.info("full charge cancelled")
+            self.full = False
         if limits != self.limits:
             log.info("limits changed to %d to %d", limits.min, limits.max)
             level = self._power.read().level
@@ -100,12 +105,7 @@ class Daemon:
 
     def reset(self) -> None:
         """Back to the default limits, without a full charge."""
-        full, self.full = self.full, False
-        try:
-            self.set_limits(Limits())
-        except OSError:
-            self.full = full
-            raise
+        self.set_limits(Limits())
 
     def check(self) -> None:
         """Read everything once and correct the hardware if needed."""

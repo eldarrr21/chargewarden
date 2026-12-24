@@ -15,6 +15,7 @@ shutdown.
 | 7. Shutdown | **not tested** |
 | 8. Uninstall | passed, 2026-12-24 |
 | 9. The .deb package | passed, 2026-12-24: install, status, remove, reinstall |
+| 10. Update and GNOME menu | **not tested** |
 
 The boxes below stay empty, so that the list can be used for other laptops.
 
@@ -113,3 +114,25 @@ Start with the version from `install.sh` installed, in the stopped state.
 - [ ] `sudo packaging/install.sh` refuses
 - [ ] `sudo apt remove chargewarden`: the output shows `charging allowed`, and the
       battery charges
+
+## 10. Update to 0.2.0 and the GNOME menu
+
+Start with the package 0.1.0 installed, on GNOME 46.
+
+- [ ] `packaging/build-deb.sh`, then
+      `sudo apt install ./dist/chargewarden_0.2.0_all.deb`: no error
+- [ ] `chargewarden --version` says `0.2.0`, and `chargewarden status` shows your
+      earlier limits and no `Problem:` line
+- [ ] Log out and in, then
+      `gnome-extensions enable chargewarden@eldarrr21.github.io`: the tile appears in
+      Quick Settings, and there is no new icon in the top bar
+- [ ] Choose 60%: the message explains that the battery is above the limit, and
+      `chargewarden status` shows 55 and 60
+- [ ] Choose "Charge fully once": the battery charges. Then choose 80%: it stops
+- [ ] Move the slider: `journalctl -u chargewarden` shows one `set requested` for each
+      release
+- [ ] Unplug and connect the charger with the menu open: the message follows within
+      a few seconds
+- [ ] `sudo systemctl stop chargewarden`: the tile says "Not running". Start it again:
+      the limits are back
+- [ ] Lock and unlock the screen: the tile is still there and works

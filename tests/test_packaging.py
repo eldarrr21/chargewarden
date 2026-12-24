@@ -1,5 +1,6 @@
 """Run the install scripts against a temporary folder with fake system commands."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -196,7 +197,11 @@ class DebTest(unittest.TestCase):
             files = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
             modules = {f"usr/lib/chargewarden/{p.relative_to(PROJECT / 'src')}"
                        for p in (PROJECT / "src").rglob("*.py")}
-            self.assertEqual(files, modules | {
+            uuid = json.loads((PROJECT / "extension/metadata.json").read_text())["uuid"]
+            extension = {f"usr/share/gnome-shell/extensions/{uuid}/"
+                         f"{p.relative_to(PROJECT / 'extension')}"
+                         for p in (PROJECT / "extension").rglob("*") if p.is_file()}
+            self.assertEqual(files, modules | extension | {
                 "usr/bin/chargewarden",
                 "usr/lib/systemd/system/chargewarden.service",
                 "usr/lib/systemd/system/chargewarden-resume.service",

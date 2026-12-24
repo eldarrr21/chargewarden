@@ -1,0 +1,8 @@
+{
+  "uuid": "chargewarden@eldarrr21.github.io",
+  "name": "ChargeWarden",
+  "description": "Choose how far your laptop battery charges, from the Quick Settings menu. Needs the ChargeWarden service.",
+  "url": "https://github.com/eldarrr21/chargewarden",
+  "shell-version": ["46"],
+  "version-name": "0.2.0"
+}

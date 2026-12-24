@@ -1,0 +1,171 @@
+"""Use the extension in a separate, invisible GNOME Shell with fake hardware.
+
+    python3 tests/extension/try_in_shell.py OUTPUT_DIR
+
+Checks the menu in English and German and saves screenshots. Needs GNOME Shell 46.
+The shell gets an empty home folder and its own message buses, so it shows no personal
+data and can't reach the real service.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+PROJECT = Path(__file__).parents[2]
+UUID = "chargewarden@eldarrr21.github.io"
+DRIVER = "driver@chargewarden.test"
+BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>system</type><listen>unix:path={path}</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/>
+<allow eavesdrop="true"/><allow own="*"/><allow user="*"/></policy></busconfig>"""
+
+
+def run_shell(language, steps, service=("--level", "87"), exit_status=None):
+    """Return what the driver saw after each step.
+
+    `service` are arguments for fake_service.py, None means that it isn't running.
+    `exit_status` is what a fake systemd reports about the service.
+    """
+    processes = []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        socket, output = tmp / "control.sock", tmp / "output.json"
+        extensions = tmp / "home/.local/share/gnome-shell/extensions"
+        (tmp / "runtime").mkdir(mode=0o700)
+        shutil.copytree(PROJECT / "extension", extensions / UUID)
+        shutil.copytree(PROJECT / "tests/extension/driver", extensions / DRIVER)
+        client = extensions / UUID / "client.js"
+        text = client.read_text()
+        assert "/run/chargewarden/control.sock" in text
+        client.write_text(text.replace("/run/chargewarden/control.sock", str(socket)))
+        (tmp / "bus.conf").write_text(BUS_CONFIG.format(path=tmp / "bus"))
+
+        env = {
+            "PATH": "/usr/bin:/bin", "HOME": str(tmp / "home"),
+            "XDG_RUNTIME_DIR": str(tmp / "runtime"),
+            "LANG": "en_US.UTF-8", "LANGUAGE": language,
+            "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={tmp / 'bus'}",
+            "GSETTINGS_BACKEND": "keyfile", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME",
+            "GNOME_SHELL_SESSION_MODE": "ubuntu", "LIBGL_ALWAYS_SOFTWARE": "1",
+            "DRIVER_STEPS": json.dumps(steps), "DRIVER_OUTPUT": str(output),
+            "PYTHONPATH": str(PROJECT / "src"), "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        settings = tmp / "home/.config/glib-2.0/settings/keyfile"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(
+            f"[org/gnome/shell]\nenabled-extensions=['{UUID}', '{DRIVER}']\n"
+            "welcome-dialog-last-shown-version='999'\n"
+            "[org/gnome/desktop/interface]\ncolor-scheme='prefer-dark'\n"
+        )
+
+        def start(*command):
+            processes.append(subprocess.Popen(
+                command, env=env, stdout=log, stderr=log, start_new_session=True))
+            return processes[-1]
+
+        with (tmp / "log").open("w") as log:
+            try:
+                start("dbus-daemon", f"--config-file={tmp / 'bus.conf'}", "--nofork")
+                time.sleep(0.5)
+                if exit_status is not None:
+                    start(sys.executable, PROJECT / "tests/extension/fake_systemd.py",
+                          str(exit_status))
+                if service is not None:
+                    start(sys.executable, PROJECT / "tests/fake_service.py", socket,
+                          *service)
+                time.sleep(0.5)
+                start("dbus-run-session", "--", "gnome-shell", "--headless",
+                      "--wayland", "--no-x11", "--virtual-monitor", "1280x900")
+                deadline = time.monotonic() + 90
+                while not output.exists() and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                time.sleep(0.2)
+            finally:
+                for process in reversed(processes):
+                    os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+        text = (tmp / "log").read_text(errors="replace")
+        # The desktop icons (DING) complain about the empty home folder.
+        problems = [line for line in text.splitlines() if "DING" not in line and (
+            UUID in line or "ChargeWarden" in line or "JS ERROR" in line)]
+        if not output.exists():
+            raise SystemExit(f"GNOME Shell gave no result:\n{text[-6000:]}")
+        result = json.loads(output.read_text())
+        if "error" in result:
+            raise SystemExit(result["error"])
+        if problems:
+            raise SystemExit("\n".join(problems))
+        return result, text.count("set requested by")
+
+
+def check(name, seen, **expected):
+    for key, value in expected.items():
+        actual = seen[key]
+        good = value in actual if key in ("message", "notes") else actual == value
+        if not good:
+            raise SystemExit(f"{name}: {key} is {actual!r}, expected {value!r}")
+    if seen["ellipsized"] or not seen["menuOpen"]:
+        raise SystemExit(f"{name}: a text is cut off or the menu is closed: {seen}")
+    print("ok:", name)
+
+
+def main():
+    out = Path(sys.argv[1]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    def shot(name):
+        return ["shot", str(out / f"{name}.png")]
+
+    for lang, stops, paused, above, again in (
+        ("en", "Stops at {}%", "protected", "above your limit of 60%", "again at 55%"),
+        ("de", "Stoppt bei {}\u00a0%", "geschützt", "Grenze von 60\u00a0%",
+         "wieder ab 55\u00a0%"),
+    ):
+        seen, _ = run_shell(lang, [["open"], shot(f"menu-{lang}")], ("--level", "80"))
+        check(f"{lang}: protected", seen[-1], message=paused, active=["everyday"],
+              subtitle=stops.format(80), checked=True)
+        seen, _ = run_shell(lang, [["open"], ["preset", "long"],
+                                   shot(f"above-limit-{lang}")])
+        check(f"{lang}: above the limit", seen[-1], message=above, notes=again,
+              active=["long"], subtitle=stops.format(60))
+        for name, options in (
+            ("battery", {"service": ("--level", "78", "--on-battery", "--not-admin")}),
+            ("not-running", {"service": None, "exit_status": 0}),
+            ("unsupported", {"service": None, "exit_status": 3}),
+        ):
+            seen, _ = run_shell(lang, [["open"], shot(f"{name}-{lang}")], **options)
+            check(f"{lang}: {name}", seen[-1], controls=name == "battery",
+                  checked=name == "battery", sensitive=name != "battery")
+
+    seen, changes = run_shell("en", [
+        ["open"], ["drag", 0.667, 0.999], ["key", "KEY_Left"], ["wait", 1000],
+        ["preset", "full"], ["preset", "everyday"], ["reenable"], ["open"],
+    ])
+    _, drag, key, pause, full, everyday, _, opened = seen
+    check("one change per drag", drag, slider="95%", subtitle="Stops at 95%",
+          notes="again at 90%", active=[], message="charger is connected"
+          if "charger is connected" in drag["message"] else "Charging. It will stop")
+    check("key: waits", key, slider="91%", subtitle="Stops at 95%")
+    check("key: sent after a pause", pause, slider="91%", subtitle="Stops at 91%")
+    check("full charge", full, active=["full"], checked=False)
+    check("a preset cancels the full charge", everyday, active=["everyday"],
+          message="above your limit of 80%")
+    check("works after disabling and enabling", opened, active=["everyday"])
+    if changes != 3:
+        raise SystemExit(f"{changes} changes were sent instead of 3")
+    print("ok: exactly 3 changes sent")
+
+
+if __name__ == "__main__":
+    main()
