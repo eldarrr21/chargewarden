@@ -9,6 +9,9 @@ export const PRESETS = [
     {id: 'full', max: 100, label: 'Charge fully once'},
 ];
 
+export const REPORT_URL =
+    'https://github.com/eldarrr21/chargewarden/issues/new?template=new-laptop.yml';
+
 const PROBLEMS = {
     'not-running': {
         subtitle: 'Not running',
@@ -17,9 +20,13 @@ const PROBLEMS = {
     },
     'unsupported': {
         subtitle: 'Not available',
-        message: 'ChargeWarden can’t control the battery of this laptop. The ' +
-            'model isn’t supported yet, or the acpi_call driver is missing. ' +
-            'Your battery charges as usual.',
+        message: 'ChargeWarden can’t limit the battery of this laptop yet. Your ' +
+            'battery charges as usual.',
+    },
+    'no-driver': {
+        subtitle: 'Not available',
+        message: 'A driver is missing. Install the package acpi-call-dkms, then ' +
+            'restart the laptop. Until then, your battery charges as usual.',
     },
     'no-answer': {
         subtitle: 'No answer',
@@ -30,6 +37,13 @@ const PROBLEMS = {
 const FAILED_CHANGES = {
     'not-admin': 'Only administrators of this computer can change the limit.',
     'save-failed': 'The new limit could not be saved. The old one still applies.',
+};
+
+const WARNINGS = {
+    tlp: 'TLP also sets a charge limit, and the two can overwrite each other. ' +
+        'Please remove the limit from the TLP settings.',
+    gnome: 'GNOME’s own charge limit is also on, and the two can overwrite each ' +
+        'other. Please turn it off in Settings under Power.',
 };
 
 /**
@@ -47,6 +61,16 @@ export function predict(status, message) {
         Object.assign(next, {min: message.min, max: message.max});
     const {level, on_ac, min, max} = next;
     const changed = min !== status.min || max !== status.max;
+    if ('cap' in status) { // the laptop keeps the limit, as in limit_daemon.py
+        // After a change, the real limits are not known before the service wrote it.
+        next.cap = next.enabled && !next.full && !changed ? status.cap : null;
+        const holding = on_ac
+            ? level > (next.cap?.min || min) && next.battery_status !== 'Charging'
+            : level >= (next.cap?.max || max);
+        next.charging = next.enabled && !next.full && level !== null && holding
+            ? 'stopped' : 'allowed';
+        return next;
+    }
     if (!next.enabled || next.full || level === null || (on_ac && level <= min))
         next.charging = 'allowed';
     else if (on_ac && level >= max)
@@ -94,6 +118,27 @@ export function describeFailure(code, t) {
     return t(FAILED_CHANGES[code] ?? 'The limit could not be changed. Please try again.');
 }
 
+/** The link to show below everything else: {label, url} or null. */
+export function reportLink(status, problem, t) {
+    if (problem === 'unsupported')
+        return {label: t('Report this laptop…'), url: REPORT_URL};
+    if (!problem && status.tested === false)
+        return {label: t('Tell us whether it works…'), url: status.report_url};
+    return null;
+}
+
+/**
+ * The status with the limits that the laptop really uses. `min` is null if the laptop
+ * has no such setting.
+ */
+function withRealLimits(status) {
+    return {
+        ...status,
+        min: status.has_min === false ? null : status.cap?.min || status.min,
+        max: status.cap?.max || status.max,
+    };
+}
+
 /** Texts for the tile and the menu when there is no status to show. */
 export function describeProblem(code, t) {
     const {subtitle, message} = PROBLEMS[code] ?? PROBLEMS['no-answer'];
@@ -101,17 +146,23 @@ export function describeProblem(code, t) {
 }
 
 /** Texts for the tile and the menu. `mayChange` is false for a normal user. */
-export function describeStatus(status, mayChange, t) {
+export function describeStatus(chosen, mayChange, t) {
+    const status = withRealLimits(chosen);
     const {min, max} = status;
     const notes = [];
-    if (status.enabled && !status.full)
-        notes.push(t('Starts charging again at {min}%', {min}));
+    if (status.enabled && !status.full) {
+        notes.push(min === null
+            ? t('Your laptop decides when to start charging again.')
+            : t('Starts charging again at {min}%', {min}));
+    }
     if (status.enabled && !status.on_ac) {
         notes.push(t('The limit only affects charging. Without the charger, the ' +
             'battery drains as usual.'));
     }
     if (!mayChange)
         notes.push(describeFailure('not-admin', t));
+    if (status.tested === false)
+        notes.push(t('Not tested yet on this laptop model.'));
     let subtitle = t('Stops at {max}%', {max});
     if (!status.enabled)
         subtitle = t('Off');
@@ -121,7 +172,11 @@ export function describeStatus(status, mayChange, t) {
         subtitle = t('Charging to 100% once');
     return {
         subtitle,
-        message: [describeState(status, t), ...describeErrors(status, t)].join('\n\n'),
+        message: [
+            describeState(status, t),
+            ...describeCap(chosen, t),
+            ...describeErrors(status, t),
+        ].join('\n\n'),
         notes: notes.join('\n'),
     };
 }
@@ -143,6 +198,10 @@ function describeState(status, t) {
 
     const stopped = status.charging === 'stopped';
     if (!status.on_ac) {
+        if (min === null && level >= max) {
+            return t('Running on battery at {level}%. With the charger connected, ' +
+                'your laptop decides when to charge again.', {level});
+        }
         // Between min and max, an earlier stop still counts.
         return level >= max || (stopped && level > min)
             ? t('Running on battery at {level}%. With the charger connected, ' +
@@ -162,6 +221,24 @@ function describeState(status, t) {
         : t('The charger is connected. Charging will stop at {max}%.', {max});
 }
 
+/** What the laptop made of the chosen limit, if that is something else. */
+function describeCap({max: wanted, cap}, t) {
+    if (!cap || cap.max === wanted)
+        return [];
+    if (cap.max === null) {
+        return [t('Your laptop doesn’t confirm the limit. Please check whether ' +
+            'charging stops.')];
+    }
+    if (cap.max === 80)
+        return [t('Your laptop only supports 80%, not {wanted}%.', {wanted})];
+    if (cap.max === 100) {
+        return [t('Your laptop doesn’t support {wanted}%. It charges to 100%.',
+            {wanted})];
+    }
+    return [t('Your laptop doesn’t support {wanted}%. It uses {max}% instead.',
+        {wanted, max: cap.max})];
+}
+
 function describeErrors(status, t) {
     const errors = [];
     if (status.error) {
@@ -171,6 +248,10 @@ function describeErrors(status, t) {
     if (status.config_error) {
         errors.push(t('The settings file is damaged. The default limit is used ' +
             'until you choose one here.'));
+    }
+    for (const code of status.warnings ?? []) {
+        if (status.enabled && WARNINGS[code])
+            errors.push(t(WARNINGS[code]));
     }
     return errors;
 }

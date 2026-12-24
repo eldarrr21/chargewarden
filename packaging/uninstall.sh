@@ -10,6 +10,7 @@ BIN_FILE=/usr/local/bin/chargewarden
 UNIT_DIR=/etc/systemd/system
 RUN_DIR=/run/chargewarden
 CONFIG_DIR=/etc/chargewarden
+STATE_DIR=/var/lib/chargewarden
 PACKAGE_DIR=/usr/lib/chargewarden
 
 fail() {
@@ -25,17 +26,17 @@ case "${1:-}" in
     *) fail "unknown option: $1" ;;
 esac
 
-# 1. Stop the service. This already allows charging.
+# 1. Stop the service. This already ends the limit.
 for unit in chargewarden-resume.service chargewarden.service; do
     if [ -e "$UNIT_DIR/$unit" ]; then
         systemctl disable --now "$unit"
     fi
 done
 
-# 2. Allow charging once more and check that it worked, while the program that
+# 2. End the limit once more and check that it worked, while the program that
 #    can do it still exists.
 if [ -d "$LIB_DIR" ]; then
-    modprobe acpi_call || true
+    modprobe acpi_call 2>/dev/null || true
     if ! PYTHONPATH="$LIB_DIR" "$PYTHON" -B -m chargewarden.daemon --release; then
         [ "${1:-}" = --force ] ||
             fail "could not allow charging, so nothing was removed. Try again," \
@@ -48,6 +49,7 @@ fi
 rm -f "$UNIT_DIR/chargewarden.service" "$UNIT_DIR/chargewarden-resume.service"
 rm -f "$BIN_FILE"
 rm -rf "$LIB_DIR" "$RUN_DIR"
+rmdir "$STATE_DIR" 2>/dev/null || true
 systemctl daemon-reload
 
 echo "ChargeWarden is removed."

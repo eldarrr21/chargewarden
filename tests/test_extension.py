@@ -9,9 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from chargewarden import __version__, control, daemon
+from chargewarden import __version__, conflicts, control, daemon, detect
 from chargewarden.daemon import Daemon
+from chargewarden.limit_daemon import LimitDaemon
 from chargewarden.policy import Limits
+from fake_drivers import LG, FakeSysfs, ThinkPad
 from fakes import FakeBackend
 from test_control import ControlTestCase
 from test_daemon import DaemonTestCase
@@ -30,12 +32,18 @@ class FilesTest(unittest.TestCase):
     def test_metadata(self):
         metadata = json.loads((EXTENSION / "metadata.json").read_text())
         self.assertEqual(metadata["version-name"], __version__)
-        self.assertEqual(metadata["shell-version"], ["46"])
+        self.assertEqual(metadata["shell-version"], ["46", "47", "48", "49", "50"])
 
     def test_same_values_as_the_service(self):
         client = (EXTENSION / "client.js").read_text()
         self.assertIn(f"SOCKET_PATH = '{control.SOCKET_PATH}'", client)
         self.assertIn(f"EXIT_UNSUPPORTED = {daemon.EXIT_UNSUPPORTED};", client)
+        self.assertIn(f"EXIT_NO_DRIVER = {daemon.EXIT_NO_DRIVER};", client)
+        messages = (EXTENSION / "messages.js").read_text()
+        for text in (f"'{detect.REPORT_URL}'", f"'{detect.UNSUPPORTED}': {{",
+                     f"'{detect.NO_DRIVER}': {{", f"    {conflicts.TLP}: ",
+                     f"    {conflicts.GNOME}: "):
+            self.assertIn(text, messages)
 
     def test_no_hardware_access_and_no_blocking_calls(self):
         for file in EXTENSION.glob("*.js"):
@@ -72,12 +80,44 @@ class PredictTest(DaemonTestCase):
             cases.append((service.status(), message))
             self.apply(service, message)
             expected.append(service.status())
+        self.compare(cases, expected)
+
+    def compare(self, cases, expected):
+        for start in range(0, len(cases), 200):  # an argument can't be longer
+            part = slice(start, start + 200)
+            self.compare_part(cases[part], expected[part])
+
+    def compare_part(self, cases, expected):
         result = gjs("predict.test.js", json.dumps(cases))
         self.assertEqual(result.returncode, 0, result.stderr)
         for case, predicted, actual in zip(
             cases, json.loads(result.stdout), expected, strict=True
         ):
             self.assertEqual(predicted, actual, case)
+
+    def test_on_laptops_that_keep_the_limit_themselves(self):
+        messages = [{"command": name} for name in ("on", "off", "full")]
+        messages += [{"command": "set", "min": top - 5, "max": top} for top in (60, 80, 95)]
+        cases, expected = [], []
+        for kind in (ThinkPad, LG):
+            backend = FakeSysfs(self.dir / kind.__name__, BAT0=kind())
+            for level, on_ac, charge, before, message in itertools.product(
+                (None, 57, 60, 78, 80, 90, 100), (True, False),
+                ("Charging", "Not charging"), messages, messages
+            ):
+                self.config_path.unlink(missing_ok=True)
+                self.power.level, self.power.on_ac = level, on_ac
+                self.power.status = charge if on_ac else "Discharging"
+                self.power.levels = lambda level=level: {"BAT0": level}
+                service = LimitDaemon(backend, self.power, self.config_path,
+                                      find_conflicts=list, is_tested=lambda: False)
+                service.check()
+                self.apply(service, before)
+                service.check()
+                cases.append((service.status(), message))
+                self.apply(service, message)
+                expected.append(service.status())
+        self.compare(cases, expected)
 
     def apply(self, service, message):
         if message["command"] == "set":

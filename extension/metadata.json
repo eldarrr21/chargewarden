@@ -3,6 +3,6 @@
   "name": "ChargeWarden",
   "description": "Choose how far your laptop battery charges, from the Quick Settings menu. Needs the ChargeWarden service.",
   "url": "https://github.com/eldarrr21/chargewarden",
-  "shell-version": ["46"],
-  "version-name": "0.2.0"
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "version-name": "0.3.0"
 }

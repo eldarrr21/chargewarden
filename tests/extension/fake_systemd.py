@@ -5,7 +5,7 @@ import sys
 from gi.repository import Gio, GLib
 
 XML = """<node><interface name="org.freedesktop.systemd1.Service">
-<property name="ExecMainStatus" type="i" access="read"/></interface></node>"""
+<property name="ExecCondition" type="a(sasbttttuii)" access="read"/></interface></node>"""
 
 
 def on_bus(connection, _name):
@@ -13,7 +13,9 @@ def on_bus(connection, _name):
         "/org/freedesktop/systemd1/unit/chargewarden_2eservice",
         Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0],
         None,
-        lambda *_: GLib.Variant("i", int(sys.argv[1])),
+        lambda *_: GLib.Variant("a(sasbttttuii)", [
+            ("/usr/bin/python3", ["python3"], False, 1, 1, 1, 1, 100, 1, int(sys.argv[1]))
+        ]),
         None,
     )
 

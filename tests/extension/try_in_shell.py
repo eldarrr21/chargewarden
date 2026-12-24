@@ -2,7 +2,8 @@
 
     python3 tests/extension/try_in_shell.py OUTPUT_DIR
 
-Checks the menu in English and German and saves screenshots. Needs GNOME Shell 46.
+Checks the menu in English and German and saves screenshots. Uses the GNOME Shell of this
+computer. try_in_containers.sh runs it with other versions.
 The shell gets an empty home folder and its own message buses, so it shows no personal
 data and can't reach the real service.
 """
@@ -34,7 +35,8 @@ def run_shell(language, steps, service=("--level", "87"), exit_status=None):
     `exit_status` is what a fake systemd reports about the service.
     """
     processes = []
-    with tempfile.TemporaryDirectory() as tmp:
+    # Helpers of the desktop may still write something while the folder is deleted.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         socket, output = tmp / "control.sock", tmp / "output.json"
         extensions = tmp / "home/.local/share/gnome-shell/extensions"
@@ -63,6 +65,8 @@ def run_shell(language, steps, service=("--level", "87"), exit_status=None):
             f"[org/gnome/shell]\nenabled-extensions=['{UUID}', '{DRIVER}']\n"
             "welcome-dialog-last-shown-version='999'\n"
             "[org/gnome/desktop/interface]\ncolor-scheme='prefer-dark'\n"
+            # The pointer starts in that corner, whose barrier can catch it.
+            "enable-hot-corners=false\n"
         )
 
         def start(*command):
@@ -161,7 +165,9 @@ def check_space():
             for step, space in zip(seen, (SPACE_LAST, SPACE_ROW)):
                 if step["reference"] != space:
                     raise SystemExit(f"Power Mode has {step['reference']} px, not {space}")
-            check(f"{lang}: space, {name}", seen[-1], **({"lines": lines} if lines else {}))
+            if lines and seen[-1]["lines"] < lines:  # the exact number depends on the font
+                raise SystemExit(f"{lang}, {name}: only {seen[-1]['lines']} lines")
+            check(f"{lang}: space, {name}", seen[-1])
 
         # While the menu is open: other texts, and the slider disappears and comes back.
         steps = [["text", "\n".join(["x"] * lines)] for lines in (1, 4, 2, 3, 1)]
@@ -207,6 +213,41 @@ def check_full_charge():
           message="when you connect", active=["full"])
     if "again at" in seen[-1]["notes"]:
         raise SystemExit("the line about charging again is still there")
+
+
+def check_other_laptops(shot):
+    """Laptops that keep the limit themselves, and those that can't."""
+    normal = {"active": ["long"], "limit": True}
+    for lang, only, untested, own, link in (
+        ("en", "Your laptop only supports 80%, not 60%.", "Not tested yet",
+         "Your laptop decides", "Tell us"),
+        ("de", "Ihr Laptop unterstützt nur 80\u00a0%, nicht 60\u00a0%.",
+         "noch nicht getestet", "Ihr Laptop entscheidet", "Melden"),
+    ):
+        seen, _ = run_shell(lang, [["open"], ["preset", "long"], ["wait", 2500],
+                                   shot(f"other-laptop-{lang}"), ["preset", "everyday"],
+                                   ["wait", 2500], ["link"]],
+                            ("--laptop", "lg", "--level", "80"))
+        check(f"{lang}: the laptop uses another limit", seen[3], message=only,
+              notes=untested, **normal)
+        check(f"{lang}: and decides when to charge again", seen[3], notes=own)
+        if only in seen[5]["message"] or not (seen[5]["link"] or "").startswith(link):
+            raise SystemExit(f"wrong for 80%: {seen[5]}")
+        check(f"{lang}: the link closes the panel", seen[6], menu_open=False,
+              opened="https://github.com/eldarrr21/chargewarden/issues/new"
+              "?template=new-laptop.yml")
+        for name, laptop, warning in (("TLP", "dell", "tlp"), ("GNOME", "thinkpad", "gnome")):
+            seen, _ = run_shell(lang, [["open"], shot(f"warning-{warning}-{lang}")],
+                                ("--laptop", laptop, "--warning", warning))
+            check(f"{lang}: warning about {name}", seen[-1], message=name, notes="75")
+
+    seen, _ = run_shell("en", [["open"], ["preset", "full"], ["wait", 2500],
+                               ["preset", "full"], ["wait", 2500], ["panel"], ["tile"]],
+                        ("--laptop", "thinkpad", "--level", "70", "--max", "73"))
+    check("other laptop: full charge", seen[2], active=["full"], limit=False,
+          message="the limit of 73% applies again")
+    check("other laptop: cancelled", seen[4], limit=True, subtitle="Stops at 73%")
+    check("other laptop: off", seen[6], menu_open=False, subtitle="Off", checked=False)
 
 
 def check_colors():
@@ -277,10 +318,15 @@ def main():
             ("battery", {"service": ("--level", "78", "--on-battery", "--not-admin")}),
             ("not-running", {"service": None, "exit_status": 0}),
             ("unsupported", {"service": None, "exit_status": 3}),
+            ("no-driver", {"service": None, "exit_status": 4}),
         ):
             seen, _ = run_shell(lang, [["open"], shot(f"{name}-{lang}")], **options)
             check(f"{lang}: {name}", seen[-1], controls=name == "battery",
-                  checked=name == "battery", sensitive=name != "battery")
+                  checked=name == "battery", sensitive=name != "battery",
+                  message={"unsupported": "ChargeWarden", "no-driver": "acpi-call-dkms"}
+                  .get(name, ""))
+            if bool(seen[-1]["link"]) != (name == "unsupported"):
+                raise SystemExit(f"{name}: wrong link {seen[-1]['link']!r}")
 
     seen, changes = run_shell("en", [
         ["open"], ["drag", 0.667, 0.999], ["key", "KEY_Left"], ["wait", 1000],
@@ -313,6 +359,7 @@ def main():
           active=["long"])
     check("the slider turns it on", drag, subtitle="Stops at 80%", checked=True)
 
+    check_other_laptops(shot)
     check_space()
     check_full_charge()
     check_colors()

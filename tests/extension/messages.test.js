@@ -46,6 +46,36 @@ for (const [changes, start] of [
 }
 
 equal(describe({}).subtitle, 'Stops at 80%', 'subtitle');
+
+// Laptops that keep the limit themselves.
+const laptop = {has_min: true, cap: {min: 75, max: 80}, warnings: [], tested: true};
+equal(JSON.stringify(describe(laptop)), JSON.stringify(describe({})), 'same texts as HP');
+for (const [changes, part, text] of [
+    [{min: 55, max: 60}, 'message', 'Your laptop only supports 80%, not 60%.'],
+    [{min: 55, max: 60}, 'subtitle', 'Stops at 80%'],
+    [{min: 55, max: 60}, 'notes', 'Starts charging again at 75%'],
+    [{max: 90, cap: {min: 0, max: 100}}, 'message',
+        'Your laptop doesn’t support 90%. It charges to 100%.'],
+    [{max: 50, cap: {min: 50, max: 55}}, 'message',
+        'Your laptop doesn’t support 50%. It uses 55% instead.'],
+    [{cap: {min: null, max: null}}, 'message', 'Your laptop doesn’t confirm the limit.'],
+    [{cap: {min: null, max: null}}, 'subtitle', 'Stops at 80%'],
+    [{has_min: false}, 'notes', 'Your laptop decides when to start charging again.'],
+    [{has_min: false, on_ac: false, level: 90}, 'message', 'your laptop decides when to'],
+    [{warnings: ['tlp']}, 'message', 'TLP also sets a charge limit'],
+    [{warnings: ['gnome']}, 'message', 'GNOME’s own charge limit'],
+    [{tested: false}, 'notes', 'Not tested yet on this laptop model.'],
+])
+    equal(describe({...laptop, ...changes})[part].includes(text), true, text);
+equal(describe({...laptop, cap: null, max: 60, full: true}).message.includes('of 60%'), true,
+    'full charge names the chosen limit');
+equal(describe({...laptop, warnings: ['tlp'], enabled: false}).message.includes('TLP'), false,
+    'no warning while the limit is off');
+equal(Messages.reportLink(base, null, english), null, 'no link on the HP laptop');
+equal(Messages.reportLink({...base, tested: false, report_url: 'x'}, null, english).url, 'x',
+    'link, not tested');
+equal(Messages.reportLink(null, 'unsupported', english).url, Messages.REPORT_URL, 'link');
+equal(Messages.reportLink(null, 'not-running', english), null, 'no link');
 equal(describe({full: true}).subtitle, 'Charging to 100% once', 'subtitle, full');
 equal(describe({enabled: false, error: 'x'}).subtitle, 'Off', 'subtitle, off');
 equal(describe({error: 'x', full: true}).subtitle, 'Problem', 'subtitle, error');
@@ -113,7 +143,7 @@ const record = text => {
     return text;
 };
 Messages.PRESETS.forEach(({label}) => record(label));
-for (const code of ['not-running', 'unsupported', 'no-answer'])
+for (const code of ['not-running', 'unsupported', 'no-driver', 'no-answer'])
     Messages.describeProblem(code, record);
 for (const code of ['not-admin', 'save-failed', 'other'])
     Messages.describeFailure(code, record);
@@ -128,7 +158,13 @@ for (const level of [null, 60, 80, 90]) {
         }
     }
 }
-describe({error: 'x', config_error: 'y'}, record);
+describe({error: 'x', config_error: 'y', warnings: ['tlp', 'gnome'], tested: false}, record);
+describe({has_min: false}, record);
+describe({has_min: false, on_ac: false, level: 90}, record);
+for (const max of [55, 80, 100, null])
+    describe({max: 70, cap: {min: null, max}}, record);
+Messages.reportLink(null, 'unsupported', record);
+Messages.reportLink({tested: false}, null, record);
 for (const [language, table] of Object.entries(TABLES)) {
     equal(Object.keys(table).sort().join('\n'), [...used].sort().join('\n'),
         `texts in ${language}`);

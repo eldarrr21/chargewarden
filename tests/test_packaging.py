@@ -33,8 +33,11 @@ class ScriptCase(unittest.TestCase):
         self.bin = self.root / "usr/local/bin/chargewarden"
         self.units = self.root / "etc/systemd/system"
         self.config = self.root / "etc/chargewarden"
+        self.state = self.root / "var/lib/chargewarden"
+        self.marker = self.root / "run/chargewarden-update"
         for folder in (self.lib.parent, self.bin.parent, self.units, self.config,
-                       self.root / "bin", self.root / "project/packaging"):
+                       self.root / "bin", self.root / "run", self.root / "var/lib",
+                       self.root / "project/packaging"):
             folder.mkdir(parents=True)
         (self.config / "config.toml").write_text("min = 60\n")
         (self.root / "project/src").symlink_to(PROJECT / "src")
@@ -43,7 +46,7 @@ class ScriptCase(unittest.TestCase):
                      *(PACKAGING / "deb").iterdir()]:
             text = file.read_text()
             if file.suffix == ".sh" or file.parent.name == "deb":
-                for path in ("/usr/local/", "/usr/lib/", "/etc/", "/run/",
+                for path in ("/usr/local/", "/usr/lib/", "/etc/", "/run/", "/var/",
                              "/usr/bin/python3"):
                     text = text.replace(f"={path}", f"={self.root}{path}")
             copy = self.root / "project/packaging" / file.name
@@ -87,10 +90,21 @@ class ScriptTest(ScriptCase):
         self.assertIn("systemctl stop chargewarden.service", self.calls)
         self.assertEqual((self.config / "config.toml").read_text(), "min = 60\n")
 
+    def test_other_laptops_do_not_need_acpi_call(self):
+        self.fake("modprobe", "exit 1")
+        result = self.run_script("install.sh")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_install_keeps_a_limit_in_the_kernel_files(self):
+        self.run_script("install.sh")
+        self.fake("systemctl", f'[ -e "{self.marker}" ] && echo "marked $1" >> "{self.log}"')
+        self.run_script("install.sh")
+        self.assertIn("marked stop", self.calls)
+        self.assertFalse(self.marker.exists())
+
     def test_install_changes_nothing_if_a_check_fails(self):
         for name, body, path in (
             ("id", "echo 1000", None),
-            ("modprobe", "exit 1", None),
             ("python3", "exit 1", self.python),
         ):
             with self.subTest(name):
@@ -155,9 +169,23 @@ class MaintainerScriptTest(ScriptCase):
             self.fake("deb-systemd-invoke", body)
             result = self.run_script("postinst", "configure")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(
-                self.calls[-1], "deb-systemd-invoke start chargewarden.service"
-            )
+            self.assertEqual(self.calls[-2:], [
+                "deb-systemd-invoke start chargewarden.service",
+                "python3 -B -m chargewarden.daemon --check",
+            ])
+            self.assertFalse(self.marker.exists())
+
+    def test_the_service_starts_before_the_marker_of_an_update_is_gone(self):
+        self.fake("deb-systemd-invoke", f'[ -e "{self.marker}" ] && echo marked >> "{self.log}"')
+        self.run_script("prerm", "upgrade")
+        self.assertIn("marked", self.calls)
+        self.run_script("postinst", "configure")
+        self.assertIn("marked", self.calls)
+        self.assertFalse(self.marker.exists())
+
+    def test_removing_is_not_an_update(self):
+        self.run_script("prerm", "remove")
+        self.assertFalse(self.marker.exists())
 
     def test_prerm_allows_charging(self):
         stop = "deb-systemd-invoke stop chargewarden.service"
@@ -172,14 +200,19 @@ class MaintainerScriptTest(ScriptCase):
             self.assertEqual("reconnect the charger" in result.stderr, bool(body))
 
     def test_purge_keeps_settings_that_install_sh_still_uses(self):
+        self.state.mkdir()
+        (self.state / "charge_types.json").write_text("{}")
         self.run_script("postrm", "remove")
-        self.assertTrue(self.config.exists())
+        self.assertTrue(self.config.exists() and self.state.exists())
         self.lib.mkdir()
         self.run_script("postrm", "purge")
         self.assertTrue(self.config.exists())
         self.lib.rmdir()
         self.run_script("postrm", "purge")
-        self.assertFalse(self.config.exists())
+        self.assertFalse(self.config.exists() or self.state.exists())
+        self.state.mkdir()
+        self.run_script("postrm", "remove")  # empty
+        self.assertFalse(self.state.exists())
 
 
 @unittest.skipUnless(shutil.which("dpkg-deb"), "needs dpkg-deb")
@@ -191,7 +224,7 @@ class DebTest(unittest.TestCase):
             deb = Path(tmp) / f"chargewarden_{__version__}_all.deb"
             depends = subprocess.run(["dpkg-deb", "-f", deb, "Depends"], check=True,
                                      capture_output=True, text=True).stdout
-            self.assertIn("acpi-call-dkms", depends)
+            self.assertNotIn("acpi-call", depends)  # only the HP backend needs it
             root = Path(tmp) / "root"
             subprocess.run(["dpkg-deb", "-x", deb, root], check=True)
             files = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
@@ -223,9 +256,11 @@ class UnitFileTest(unittest.TestCase):
         for line in (
             "After=modprobe@acpi_call.service",
             "Wants=modprobe@acpi_call.service",
-            "ExecStopPost=/usr/bin/python3 -m chargewarden.daemon --release",
+            "ExecStopPost=/usr/bin/python3 -m chargewarden.daemon --after-stop",
+            "ExecCondition=/usr/bin/python3 -m chargewarden.daemon --check",
+            "StateDirectory=chargewarden",
             "Restart=on-failure",
-            f"RestartPreventExitStatus={daemon.EXIT_UNSUPPORTED}",
+            f"RestartPreventExitStatus={daemon.EXIT_UNSUPPORTED} {daemon.EXIT_NO_DRIVER}",
             "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
             "WantedBy=multi-user.target",
         ):

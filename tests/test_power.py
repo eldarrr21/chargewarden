@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from chargewarden.power import PowerReading, PowerSupply
+from chargewarden.power import AllBatteries, PowerReading, PowerSupply
 
 
 class PowerTest(unittest.TestCase):
@@ -36,6 +36,22 @@ class PowerTest(unittest.TestCase):
         self.assertTrue(self.read().on_ac)
         self.add("BAT0", status="Discharging")
         self.assertFalse(self.read().on_ac)
+
+    def test_two_batteries(self):
+        both = AllBatteries(self.root)
+        self.assertEqual(both.read(), PowerReading(None, True, None))
+        self.add("BAT0", type="Battery", capacity=100, status="Full", energy_full=20)
+        self.assertEqual(both.read(), PowerReading(100, True, "Full"))
+        self.add("BAT1", type="Battery", capacity=50, status="Discharging",
+                 energy_full=80)
+        self.add("mouse", type="Battery", scope="Device", capacity=5)
+        self.assertEqual(both.read(), PowerReading(60, False, "Discharging"))
+        self.assertEqual(self.read().level, 100)  # the HP backend: only the first
+        self.add("BAT1", capacity=99, status="Charging", energy_full="junk")
+        self.assertEqual(both.read(), PowerReading(99, True, "Charging"))
+        self.assertEqual(both.levels(), {"BAT0": 100, "BAT1": 99})
+        self.add("BAT1", present=0)
+        self.assertEqual(both.read().level, 100)
 
     def test_unreadable_level(self):
         self.add("ACAD", type="Mains", online=1)

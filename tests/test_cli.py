@@ -3,12 +3,19 @@ import io
 import unittest
 from unittest import mock
 
-from chargewarden import cli, control
+from chargewarden import cli, control, detect
 
 STATUS = {
     "level": 78, "on_ac": True, "battery_status": "Not charging", "min": 75,
     "max": 80, "enabled": True, "full": False, "charging": "stopped", "error": None,
     "config_error": None,
+}
+
+
+LAPTOP = STATUS | {
+    "cap": {"min": 75, "max": 80, "batteries": [
+        {"name": "BAT0", "level": 78, "min": 75, "max": 80}]},
+    "has_min": True, "warnings": [], "tested": True, "report_url": "https://report",
 }
 
 
@@ -51,6 +58,41 @@ class CliTest(unittest.TestCase):
         ]:
             with self.subTest(changes):
                 self.assertIn(expected, cli.format_status(STATUS | changes))
+
+    def test_laptop_that_keeps_the_limit_itself(self):
+        self.assertEqual(cli.format_status(LAPTOP), cli.format_status(STATUS))
+        two = [{"name": "BAT0", "level": 70, "min": 75, "max": 80},
+               {"name": "BAT1", "level": None, "min": 75, "max": None}]
+        for changes, expected in [
+            ({"cap": None}, "min 75%, max 80%"),
+            ({"max": 60, "min": 55}, "Your laptop only supports 80%, not 60%."),
+            ({"max": 60, "min": 55}, "min 75%, max 80%\n"),
+            ({"max": 90, "cap": {"min": 0, "max": 100, "batteries": []}},
+             "Your laptop does not support 90%. It charges to 100%."),
+            ({"max": 50, "cap": {"min": 50, "max": 55, "batteries": []}},
+             "It uses 55% instead."),
+            ({"cap": {"min": None, "max": None, "batteries": []}},
+             "does not confirm the limit"),
+            ({"has_min": False}, "max 80%, this laptop decides itself"),
+            ({"has_min": False}, "Charging:  stopped\n"),
+            ({"cap": {"min": 75, "max": 80, "batteries": two}},
+             "BAT0:      70%, max 80%\nBAT1:      unknown, max unknown"),
+            ({"warnings": ["tlp", "gnome"]}, "Warning:   TLP also sets"),
+            ({"warnings": ["tlp", "gnome"]}, "Warning:   GNOME's own"),
+            ({"tested": False}, "not tested yet"),
+            ({"tested": False}, "https://report"),
+        ]:
+            with self.subTest(changes):
+                self.assertIn(expected, cli.format_status(LAPTOP | changes) + "\n")
+
+    def test_says_why_the_service_does_not_run(self):
+        missing = control.NotRunningError("the service is not running")
+        for found, expected in ((detect.UNSUPPORTED, detect.REPORT_URL),
+                                (detect.NO_DRIVER, "apt install acpi-call-dkms"),
+                                (object(), "the service is not running")):
+            with mock.patch.object(detect, "find_backend", return_value=found):
+                self.assertEqual(self.run_cli("status", side_effect=missing), 1)
+            self.assertIn(expected, self.err.getvalue())
 
     def test_set_sends_both_limits_and_explains_min(self):
         self.assertEqual(self.run_cli("set", "60", "70", return_value=STATUS), 0)

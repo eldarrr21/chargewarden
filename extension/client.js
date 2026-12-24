@@ -10,7 +10,10 @@ const TIMEOUT = 15; // seconds, longer than two firmware calls waiting for the l
 const MAX_MESSAGE = 4096;
 
 const UNIT_PATH = '/org/freedesktop/systemd1/unit/chargewarden_2eservice';
-const EXIT_UNSUPPORTED = 3; // the same number as in daemon.py
+// Exit codes of "daemon.py --check", which decides whether the service may start.
+const EXIT_UNSUPPORTED = 3;
+const EXIT_NO_DRIVER = 4;
+const REASONS = {[EXIT_UNSUPPORTED]: 'unsupported', [EXIT_NO_DRIVER]: 'no-driver'};
 
 Gio._promisify(Gio.SocketClient.prototype, 'connect_async');
 Gio._promisify(Gio.OutputStream.prototype, 'write_bytes_async');
@@ -73,23 +76,24 @@ export async function request(message, cancellable, path = SOCKET_PATH) {
 }
 
 /**
- * Whether the service gave up because it can't work on this laptop. It is not
- * running then, so systemd has to say why. Reading this needs no permission.
+ * Why systemd skipped the service: 'unsupported', 'no-driver' or null for any other
+ * reason. Reading this needs no permission.
  */
-export async function isUnsupported(cancellable) {
+export async function whySkipped(cancellable) {
     try {
         const reply = await Gio.DBus.system.call(
             'org.freedesktop.systemd1', UNIT_PATH,
             'org.freedesktop.DBus.Properties', 'Get',
             new GLib.Variant('(ss)',
-                ['org.freedesktop.systemd1.Service', 'ExecMainStatus']),
+                ['org.freedesktop.systemd1.Service', 'ExecCondition']),
             new GLib.VariantType('(v)'),
             Gio.DBusCallFlags.NONE, 5000, cancellable);
-        return reply.recursiveUnpack()[0] === EXIT_UNSUPPORTED;
+        // One entry per command. The last field is its exit code.
+        return REASONS[reply.recursiveUnpack()[0][0]?.at(-1)] ?? null;
     } catch (error) {
         if (isCancelled(error))
             throw error;
-        return false;
+        return null;
     }
 }
 

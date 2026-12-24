@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chargewarden"
-version = "0.2.0"
+version = "0.3.0"
 description = "Battery charge limiter for Linux laptops"
 readme = "README.md"
 license = { text = "MIT" }

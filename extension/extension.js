@@ -153,6 +153,15 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         this._controls.box.add_child(this._notes);
         this._controls.actor.visible = false;
 
+        // Only for laptops that are not supported or not tested yet.
+        this._reportUrl = '';
+        this._report = this.menu.addAction('', () => {
+            Main.panel.statusArea.quickSettings.menu.close();
+            Gio.AppInfo.launch_default_for_uri(
+                this._reportUrl, global.create_app_launch_context(0, -1));
+        });
+        this._report.visible = false;
+
         this._slider.connect('drag-begin', () => {
             this._dragging = true;
             this._cancelSliderPause();
@@ -289,6 +298,10 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
             this._renderProblem();
         else
             this._renderStatus(status, this._mayChange());
+        const link = Messages.reportLink(status, this._problem, this._t);
+        this._report.visible = link !== null;
+        this._report.label.text = link?.label ?? '';
+        this._reportUrl = link?.url ?? '';
     }
 
     _renderStatus(status, mayChange) {
@@ -333,8 +346,8 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
             if (!(error instanceof Client.ServiceError))
                 throw error;
             let {code} = error;
-            if (code === 'not-running' && await Client.isUnsupported(this._cancellable))
-                code = 'unsupported';
+            if (code === 'not-running')
+                code = await Client.whySkipped(this._cancellable) ?? code;
             this._problem = code;
         } catch (failure) {
             if (!Client.isCancelled(failure))

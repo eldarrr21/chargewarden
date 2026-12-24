@@ -4,13 +4,20 @@ set -eu
 LIB_DIR=/usr/lib/chargewarden
 PYTHON=/usr/bin/python3
 RUNNING_SYSTEMD=/run/systemd/system
+UPDATE_MARKER=/run/chargewarden-update
 
-# Stopping the service allows charging. After an update, postinst starts it again.
+# During an update, a limit in the kernel files stays set. postinst removes the marker
+# and starts the service again.
+if [ "$1" = upgrade ] && [ -d "$RUNNING_SYSTEMD" ]; then
+    : >"$UPDATE_MARKER"
+fi
+
+# On the HP backend, stopping the service always allows charging.
 if [ -d "$RUNNING_SYSTEMD" ]; then
     deb-systemd-invoke stop chargewarden.service
 fi
 
-# Before the program is gone, allow charging once more and check the result.
+# Before the program is gone, end the limit once more and check the result.
 if [ "$1" = remove ]; then
     modprobe acpi_call 2>/dev/null || true
     if ! PYTHONPATH="$LIB_DIR" "$PYTHON" -B -m chargewarden.daemon --release; then

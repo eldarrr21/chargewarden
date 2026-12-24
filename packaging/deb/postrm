@@ -3,6 +3,7 @@ set -eu
 
 LOCAL_LIB=/usr/local/lib/chargewarden
 CONFIG_DIR=/etc/chargewarden
+STATE_DIR=/var/lib/chargewarden
 RUNNING_SYSTEMD=/run/systemd/system
 
 case "$1" in
@@ -16,11 +17,13 @@ case "$1" in
         if [ -d "$RUNNING_SYSTEMD" ]; then
             systemctl daemon-reload
         fi
+        # Not empty only if an old charge type could not be restored.
+        rmdir "$STATE_DIR" 2>/dev/null || true
         ;;
     purge)
         # A version from packaging/install.sh uses the same settings.
         if [ ! -e "$LOCAL_LIB" ]; then
-            rm -rf "$CONFIG_DIR"
+            rm -rf "$CONFIG_DIR" "$STATE_DIR"
         fi
         ;;
 esac

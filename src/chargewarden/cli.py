@@ -6,7 +6,7 @@ import sys
 import time
 from typing import Any
 
-from chargewarden import __version__, control
+from chargewarden import __version__, conflicts, control, detect
 from chargewarden.policy import DEFAULT_MAX, DEFAULT_MIN, MIN_GAP
 
 SETTLE_TIMEOUT = 5.0  # seconds
@@ -16,6 +16,14 @@ DRAIN_NOTE = (
     "Note: min does not stop the battery from draining when unplugged. "
     "It is the level at which charging starts again."
 )
+
+
+WARNINGS = {
+    conflicts.TLP: "TLP also sets a charge limit, and the two can overwrite each other. "
+    "Remove the CHARGE_THRESH lines from the TLP settings.",
+    conflicts.GNOME: "GNOME's own charge limit is also on, and the two can overwrite "
+    "each other. Turn it off in Settings under Power.",
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,10 +68,11 @@ def format_status(status: dict[str, Any]) -> str:
         f"Battery:   {level} ({status['battery_status'] or 'unknown'})",
         f"Charger:   {'connected' if status['on_ac'] else 'not connected'}",
         f"Limit:     {'on' if status['enabled'] else 'off'}",
-        f"Limits:    min {status['min']}%, max {status['max']}%"
+        f"Limits:    {_describe_limits(status)}"
         + ("" if status["enabled"] else " (used when turned on)"),
         f"Charging:  {_describe_charging(status)}",
     ]
+    lines += _describe_laptop(status)
     if status["config_error"]:
         lines.append(f"Problem:   {status['config_error']}; using the defaults")
     if status["error"]:
@@ -71,7 +80,53 @@ def format_status(status: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def real_limits(status: dict[str, Any]) -> tuple[int | None, int]:
+    """Min and max as the laptop uses them. Min is None if it has no such setting."""
+    cap = status.get("cap") or {}
+    low = cap.get("min") or status["min"]
+    return low if status.get("has_min", True) else None, cap.get("max") or status["max"]
+
+
+def _describe_limits(status: dict[str, Any]) -> str:
+    low, high = real_limits(status)
+    if low is None:
+        return f"max {high}%, this laptop decides itself when to charge again"
+    return f"min {low}%, max {high}%"
+
+
+def _describe_laptop(status: dict[str, Any]) -> list[str]:
+    """Lines that only laptops with the kernel files need."""
+    lines = []
+    if cap := status.get("cap"):
+        wanted, real = status["max"], cap["max"]
+        if real is None:
+            lines.append("Note:      This laptop does not confirm the limit.")
+        elif real != wanted:
+            lines.append(f"Note:      {_describe_other_max(wanted, real)}")
+        if len(cap["batteries"]) > 1:
+            for battery in cap["batteries"]:
+                level, high = (
+                    "unknown" if battery[key] is None else f"{battery[key]}%"
+                    for key in ("level", "max")
+                )
+                lines.append(f"{battery['name'] + ':':<10} {level}, max {high}")
+    lines += [f"Warning:   {WARNINGS[code]}" for code in status.get("warnings", [])]
+    if not status.get("tested", True):
+        lines.append("Model:     not tested yet. Please report whether it works:")
+        lines.append(f"           {status['report_url']}")
+    return lines
+
+
+def _describe_other_max(wanted: int, real: int) -> str:
+    if real == 80:
+        return f"Your laptop only supports 80%, not {wanted}%."
+    if real == 100:
+        return f"Your laptop does not support {wanted}%. It charges to 100%."
+    return f"Your laptop does not support {wanted}%. It uses {real}% instead."
+
+
 def _describe_charging(status: dict[str, Any]) -> str:
+    low, high = real_limits(status)
     if status["full"]:
         when = "" if status["on_ac"] else " when the charger is connected"
         return f"to 100% once{when}, then back to the limits"
@@ -80,9 +135,11 @@ def _describe_charging(status: dict[str, Any]) -> str:
     if not status["enabled"]:
         return "allowed, no limit"
     if status["charging"] == "stopped":
-        return f"stopped, starts again at {status['min']}% or below"
+        if low is None:
+            return "stopped"
+        return f"stopped, starts again at {low}% or below"
     if status["charging"] == "allowed":
-        return f"allowed, stops at {status['max']}%"
+        return f"allowed, stops at {high}%"
     return "unknown"
 
 
@@ -109,6 +166,15 @@ def _is_settled(status: dict[str, Any]) -> bool:
     return True
 
 
+def _explain(error: control.ControlError) -> str:
+    """Say why the service is not running, if this laptop is the reason."""
+    if isinstance(error, control.NotRunningError):
+        found = detect.find_backend()
+        if isinstance(found, str):
+            return detect.EXPLANATIONS[found]
+    return str(error)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if os.geteuid() == 0:
@@ -124,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             status = control.request("status")
             status = wait_until_settled(status)
     except control.ControlError as error:
-        print(f"chargewarden: {error}", file=sys.stderr)
+        print(f"chargewarden: {_explain(error)}", file=sys.stderr)
         return 1
     if already_full:
         print("The battery is already full.")

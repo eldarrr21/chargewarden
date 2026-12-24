@@ -1,6 +1,7 @@
 [Unit]
 Description=ChargeWarden battery charge limiter
-# Loads the kernel module that provides /proc/acpi/call.
+# Loads the kernel module that provides /proc/acpi/call, which only the HP backend
+# needs. On other laptops it is usually not installed, and that is fine.
 Wants=modprobe@acpi_call.service
 After=modprobe@acpi_call.service
 
@@ -8,22 +9,27 @@ After=modprobe@acpi_call.service
 Type=notify
 Environment=PYTHONPATH=/usr/local/lib/chargewarden
 Environment=PYTHONDONTWRITEBYTECODE=1
+# On a laptop that is not supported the service is skipped, which is not a failure.
+ExecCondition=/usr/bin/python3 -m chargewarden.daemon --check
 ExecStart=/usr/bin/python3 -m chargewarden.daemon
-# Runs after every kind of stop, including a crash or kill: always end with
-# charging allowed.
-ExecStopPost=/usr/bin/python3 -m chargewarden.daemon --release
+# Runs after every kind of stop, including a crash or kill. The HP backend blocks
+# charging, so it always ends with charging allowed. A limit in the kernel files only
+# caps charging: it stays set after a crash, for a shutdown and during an update.
+ExecStopPost=/usr/bin/python3 -m chargewarden.daemon --after-stop
 
 Restart=on-failure
 RestartSec=5
-# Exit code 3: this laptop is not supported.
-RestartPreventExitStatus=3
+# Exit codes 3 and 4: this laptop is not supported, or acpi_call is missing.
+RestartPreventExitStatus=3 4
 # A service that hangs is killed, which also runs ExecStopPost.
 WatchdogSec=120
 
 ConfigurationDirectory=chargewarden
 RuntimeDirectory=chargewarden
+# The charge type from before ChargeWarden, to restore it.
+StateDirectory=chargewarden
 
-# Do not add ProtectKernelTunables or ProcSubset: they block /proc/acpi/call.
+# Do not add ProtectKernelTunables or ProcSubset: they block /proc/acpi/call and /sys.
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 PrivateDevices=yes

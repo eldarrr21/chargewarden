@@ -16,9 +16,13 @@ from unittest import mock
 
 from chargewarden import config, control
 from chargewarden.daemon import Daemon
+from chargewarden.limit_daemon import LimitDaemon
 from chargewarden.policy import ChargeMode, Limits
 from chargewarden.power import PowerReading
+from fake_drivers import LG, Dell, FakeSysfs, MaxOnly, ThinkPad
 from fakes import FakeBackend, FakePower
+
+LAPTOPS = {"thinkpad": ThinkPad, "dell": Dell, "lg": LG, "samsung": MaxOnly}
 
 
 class FakeLaptop(FakePower):
@@ -50,6 +54,25 @@ class FakeLaptop(FakePower):
         return PowerReading(self.level, self.on_ac, status)
 
 
+class FakeOtherLaptop(FakePower):
+    """Keeps the limit itself, as the fake driver was told."""
+
+    def __init__(self, driver, level: int, on_ac: bool) -> None:
+        super().__init__(level, on_ac)
+        self._driver = driver
+
+    def read(self) -> PowerReading:
+        if not self.on_ac:
+            status = "Discharging"
+        else:
+            full = self.level >= self._driver.charges_to
+            status = "Not charging" if full else "Charging"
+        return PowerReading(self.level, self.on_ac, status)
+
+    def levels(self) -> dict[str, int]:
+        return {"BAT0": self.level}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("socket", type=Path)
@@ -60,6 +83,8 @@ def main() -> None:
     parser.add_argument("--off", action="store_true")
     parser.add_argument("--full-disk", action="store_true", help="refuse every change")
     parser.add_argument("--slow", action="store_true", help="as slow as real hardware")
+    parser.add_argument("--laptop", choices=LAPTOPS, help="with the kernel files")
+    parser.add_argument("--warning", action="append", default=[], help="tlp or gnome")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -76,9 +101,19 @@ def main() -> None:
         )
         if args.full_disk:
             config.save = mock.Mock(side_effect=OSError("disk full"))
-        backend = FakeBackend()
-        laptop = FakeLaptop(backend, args.level, not args.on_battery, args.slow)
-        daemon = Daemon(backend, laptop, config_path)
+        if args.laptop:
+            driver = LAPTOPS[args.laptop]()
+            daemon = LimitDaemon(
+                FakeSysfs(Path(tmp), BAT0=driver),
+                FakeOtherLaptop(driver, args.level, not args.on_battery),
+                config_path,
+                find_conflicts=lambda: args.warning,
+                is_tested=lambda: False,
+            )
+        else:
+            backend = FakeBackend()
+            laptop = FakeLaptop(backend, args.level, not args.on_battery, args.slow)
+            daemon = Daemon(backend, laptop, config_path)
         with control.listen(args.socket) as listener:
             daemon.run(stop_fd, listener)
 

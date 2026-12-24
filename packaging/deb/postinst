@@ -1,7 +1,10 @@
 #!/bin/sh
 set -eu
 
+LIB_DIR=/usr/lib/chargewarden
+PYTHON=/usr/bin/python3
 RUNNING_SYSTEMD=/run/systemd/system
+UPDATE_MARKER=/run/chargewarden-update
 
 case "$1" in
     configure | abort-upgrade | abort-remove | abort-deconfigure) ;;
@@ -19,10 +22,12 @@ done
 
 if [ -d "$RUNNING_SYSTEMD" ]; then
     systemctl daemon-reload
-    # Not a reason to fail: the laptop may be unsupported, or the kernel module
-    # may only work after a reboot.
+    # Not a reason to fail: the kernel module may only work after a reboot.
     if ! deb-systemd-invoke start chargewarden.service; then
         echo "chargewarden: the service did not start. The reason is in:" >&2
         echo "  journalctl -u chargewarden" >&2
     fi
+    rm -f "$UPDATE_MARKER"
+    # On a laptop that is not supported, systemd skips the service. Say why.
+    PYTHONPATH="$LIB_DIR" "$PYTHON" -B -m chargewarden.daemon --check || true
 fi

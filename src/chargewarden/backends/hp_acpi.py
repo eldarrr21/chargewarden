@@ -65,7 +65,7 @@ class HpAcpiBackend(Backend):
         self._last_unknown: int | None = None
 
     def is_supported(self) -> bool:
-        return self._board_is_allowed() and self._call_path.exists()
+        return self.board_is_allowed() and self._call_path.exists()
 
     def get_status(self) -> Status:
         reply = self._call(READ_MODE)
@@ -85,7 +85,8 @@ class HpAcpiBackend(Backend):
         if not reply.startswith("[0x0,"):
             raise BackendError(f"firmware refused mode {mode.value!r}: {reply!r}")
 
-    def _board_is_allowed(self) -> bool:
+    def board_is_allowed(self) -> bool:
+        """Whether this backend is made for this laptop, with or without driver."""
         try:
             board = self._board_path.read_text().strip()
         except (OSError, UnicodeDecodeError):
@@ -96,7 +97,7 @@ class HpAcpiBackend(Backend):
         """Send one call and return its reply. Every firmware access ends here."""
         if call not in PERMITTED_CALLS:
             raise ValueError(f"firmware call not permitted: {call!r}")
-        if not self._board_is_allowed():
+        if not self.board_is_allowed():
             raise BackendError("this board is not on the list of supported boards")
         try:
             with self._locked():

@@ -8,6 +8,7 @@ LIB_DIR=/usr/local/lib/chargewarden
 BIN_FILE=/usr/local/bin/chargewarden
 UNIT_DIR=/etc/systemd/system
 PACKAGE_DIR=/usr/lib/chargewarden
+UPDATE_MARKER=/run/chargewarden-update
 
 fail() {
     echo "install: $*" >&2
@@ -22,15 +23,15 @@ cd "$(dirname "$0")/.."
     fail "the .deb package is installed. Remove it first: sudo apt remove chargewarden"
 "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
     fail "Python 3.11 or newer is needed"
-modprobe acpi_call ||
-    fail "acpi_call can't be loaded. Try: sudo apt install acpi-call-dkms"
-PYTHONPATH=src "$PYTHON" -B -c '
-import sys
-from chargewarden.backends.hp_acpi import HpAcpiBackend
-sys.exit(not HpAcpiBackend().is_supported())' ||
-    fail "this laptop is not supported"
+# Only the HP backend needs this module. The check below says so if it is missing.
+modprobe acpi_call 2>/dev/null || true
+PYTHONPATH=src "$PYTHON" -B -m chargewarden.daemon --check ||
+    fail "ChargeWarden can't work on this laptop yet, see above"
 
-# 2. Stop an installed version. This allows charging until the new one starts.
+# 2. Stop an installed version. A limit in the kernel files stays set because of the
+#    marker. The HP backend allows charging until the new version starts.
+trap 'rm -f "$UPDATE_MARKER"' EXIT
+: >"$UPDATE_MARKER"
 if [ -e "$UNIT_DIR/chargewarden.service" ]; then
     systemctl stop chargewarden.service
 fi

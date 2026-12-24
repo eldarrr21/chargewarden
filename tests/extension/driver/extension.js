@@ -38,6 +38,10 @@ export default class Driver extends Extension {
         const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
         const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         const now = () => GLib.get_monotonic_time();
+        // Not in the corner where it starts: GNOME 49 and later would close Quick
+        // Settings at once, because the pointer is on the Activities button there.
+        pointer.notify_absolute_motion(now(), 5, 700);
+        await sleep(100);
         let tile;
         let released = null;
         let last = [5, 700]; // of the pointer
@@ -130,7 +134,7 @@ export default class Driver extends Extension {
             render.apply(tile, values);
         };
         for (const [step, ...args] of JSON.parse(GLib.getenv('DRIVER_STEPS'))) {
-            let ms, held, reference;
+            let ms, held, reference, opened;
             const spaces = new Set(); // in every frame of this step
             const paintId = global.stage.connect('after-paint', () => {
                 if (tile.menu.isOpen && tile.menu.actor.height > 0)
@@ -155,7 +159,11 @@ export default class Driver extends Extension {
             } else if (step === 'open') {
                 menu.open(false);
                 await sleep(700);
+                for (let i = 0; i < 50 && !tile._menuButton.has_allocation(); i++)
+                    await sleep(100); // a slow computer
                 await click(tile._menuButton); // a real click on the arrow
+                for (let i = 0; i < 50 && !tile.menu.isOpen; i++)
+                    await sleep(100);
             } else if (step === 'tile') {
                 await click(tile, 0.3);
             } else if (step === 'hold') { // press and move, but do not release for a while
@@ -173,6 +181,12 @@ export default class Driver extends Extension {
                 });
             } else if (step === 'preset') {
                 await click(tile._presets.get(args[0]));
+            } else if (step === 'link') { // without starting a browser
+                const {launch_default_for_uri: launch} = Gio.AppInfo;
+                Gio.AppInfo.launch_default_for_uri = uri => (opened = uri);
+                await click(tile._report);
+                await sleep(300);
+                Gio.AppInfo.launch_default_for_uri = launch;
             } else if (step === 'drag') {
                 await click(tile._slider, ...args);
             } else if (step === 'key') {
@@ -244,6 +258,7 @@ export default class Driver extends Extension {
                     item.has_key_focus())?.[0] ??
                     (tile._slider.has_key_focus() ? 'slider' : null),
                 sensitive: tile._slider.reactive,
+                link: tile._report.visible ? tile._report.label.text : null,
                 ellipsized: [tile._message, tile._notes].some(label =>
                     label.clutter_text.get_layout().is_ellipsized()),
                 size: tile.menu.box.get_transformed_size(),
@@ -251,6 +266,7 @@ export default class Driver extends Extension {
                 space: spaceBelow(tile),
                 spaces: [...spaces],
                 reference,
+                opened,
             });
         }
         return results;
@@ -258,6 +274,8 @@ export default class Driver extends Extension {
 
     /** Save only the area around the given actors, down to the edge of the panel. */
     async _screenshot(path, actors, panel) {
+        if (!actors.every(actor => actor.mapped))
+            throw new Error(`the menu is not open for ${path}`); // would crash the shell
         const margin = 14;
         const boxes = actors.map(actor =>
             [...actor.get_transformed_position(), ...actor.get_transformed_size()]);

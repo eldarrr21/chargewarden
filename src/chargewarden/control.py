@@ -35,6 +35,10 @@ class ControlError(Exception):
     """The service can't be reached or refused the request."""
 
 
+class NotRunningError(ControlError):
+    """There is no service to talk to."""
+
+
 def listen(path: Path = SOCKET_PATH) -> socket.socket:
     path.parent.mkdir(exist_ok=True)
     path.unlink(missing_ok=True)
@@ -74,7 +78,7 @@ def request(command: str, path: Path = SOCKET_PATH, **arguments: Any) -> dict[st
             sock.send(json.dumps({"command": command, **arguments}).encode())
             data = sock.recv(_MAX_MESSAGE)
     except (FileNotFoundError, ConnectionRefusedError):
-        raise ControlError(
+        raise NotRunningError(
             "the service is not running. Start it with: "
             "sudo systemctl start chargewarden"
         ) from None

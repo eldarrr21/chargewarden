@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from chargewarden import config, control
+from chargewarden import config, control, detect
 from chargewarden.backends.base import Backend, BackendError
 from chargewarden.backends.hp_acpi import HpAcpiBackend
 from chargewarden.policy import (
@@ -23,7 +23,7 @@ from chargewarden.policy import (
     full_charge_done,
     resolve,
 )
-from chargewarden.power import PowerReading, PowerSupply
+from chargewarden.power import AllBatteries, PowerReading, PowerSupply
 from chargewarden.uevents import PowerEvents
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,13 @@ log = logging.getLogger(__name__)
 CHECK_INTERVAL = 25.0  # seconds
 FOLLOW_UP_DELAYS = (2.0, 5.0)  # seconds after the charger was connected
 MAX_REPEATS = 10  # writes of an unchanged mode between two regular checks
-EXIT_UNSUPPORTED = 3  # the systemd unit does not restart after this one
+# The systemd unit skips the service with these two, without calling it failed.
+EXIT_UNSUPPORTED = 3
+EXIT_NO_DRIVER = 4
+EXIT_CODES = {
+    detect.UNSUPPORTED: EXIT_UNSUPPORTED,
+    detect.NO_DRIVER: EXIT_NO_DRIVER,
+}
 
 
 def suspended_seconds() -> float:
@@ -163,22 +169,8 @@ class Daemon:
     def check(self) -> None:
         """Read everything once and correct the hardware if needed."""
         reading = self._power.read()
-
-        slept = self._suspended()
-        woke_up = slept - self._slept > 1
-        self._slept = slept
-        if woke_up:
-            log.info("woke up from sleep")
-
-        connected = reading.on_ac and self._was_on_ac is False
-        if self._was_on_ac is not None and reading.on_ac != self._was_on_ac:
-            log.info("charger %s", "connected" if connected else "disconnected")
-        self._was_on_ac = reading.on_ac
-        # The firmware may forget the mode at these moments, also a bit later.
+        connected, woke_up = self._notice_changes(reading)
         fresh_start = connected or woke_up
-        if fresh_start:
-            now = time.monotonic()
-            self._follow_ups = [now + delay for delay in FOLLOW_UP_DELAYS]
 
         self._finish_full(reading)
         action = decide(reading.level, reading.on_ac, self.limits)
@@ -233,18 +225,37 @@ class Daemon:
                 error = str(failure)
         self._report_error(error)
 
+    def _notice_changes(self, reading: PowerReading) -> tuple[bool, bool]:
+        """Whether the charger was just connected, and whether the laptop slept."""
+        slept = self._suspended()
+        woke_up = slept - self._slept > 1
+        self._slept = slept
+        if woke_up:
+            log.info("woke up from sleep")
+
+        connected = reading.on_ac and self._was_on_ac is False
+        if self._was_on_ac is not None and reading.on_ac != self._was_on_ac:
+            log.info("charger %s", "connected" if connected else "disconnected")
+        self._was_on_ac = reading.on_ac
+        # The firmware may forget the mode at these moments, also a bit later.
+        if connected or woke_up:
+            now = time.monotonic()
+            self._follow_ups = [now + delay for delay in FOLLOW_UP_DELAYS]
+        return connected, woke_up
+
     def run(
         self,
         signal_fd: int,
         listener: socket.socket,
         events: PowerEvents | None = None,
     ) -> None:
-        """Work until a stop signal. Always ends with charging allowed.
+        """Work until a stop signal, then finish().
 
         `signal_fd` delivers signal numbers as bytes. SIGUSR1 means check now,
         everything else means stop.
         Without `events`, changes are only noticed by the regular check.
         """
+        received: set[int] = set()
         try:
             self.check()
             notify("READY=1")
@@ -256,7 +267,8 @@ class Daemon:
                 ready = select.select(sources, [], [], timeout)[0]
                 check_now = False
                 if signal_fd in ready:
-                    if set(os.read(signal_fd, 64)) != {signal.SIGUSR1}:
+                    received = set(os.read(signal_fd, 64))
+                    if received != {signal.SIGUSR1}:
                         return
                     check_now = True
                 if events in ready:
@@ -283,7 +295,11 @@ class Daemon:
                     self.check()
         finally:
             notify("STOPPING=1")
-            release(self._backend)
+            self.finish(received)
+
+    def finish(self, _signals: set[int]) -> None:
+        """The last step, also after an error: always end with charging allowed."""
+        release(self._backend)
 
     def _report_error(self, error: str | None) -> None:
         """Log a lasting problem once, not on every check."""
@@ -348,9 +364,8 @@ def open_events() -> PowerEvents | None:
 
 
 def serve(
-    backend: Backend,
-    power: PowerSupply,
-    config_path: Path,
+    daemon: Daemon,
+    name: str,
     socket_path: Path,
     events: PowerEvents | None,
 ) -> int:
@@ -362,38 +377,57 @@ def serve(
         # The handler does nothing: Python writes the number to wakeup_fd.
         signal.signal(number, lambda *_: None)
 
-    daemon = Daemon(backend, power, config_path)
     limits = daemon.limits
     state = "on" if daemon.enabled else "off"
-    log.info(
-        "using %s, limits %d to %d, %s", backend.name, limits.min, limits.max, state
-    )
+    log.info("using %s, limits %d to %d, %s", name, limits.min, limits.max, state)
     with control.listen(socket_path) as listener:
         daemon.run(signal_fd, listener, events)
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Here because limit_daemon.py builds on this file.
+    from chargewarden.limit_daemon import LimitDaemon, after_stop, remove_limits
+
     parser = argparse.ArgumentParser(prog="chargewarden-daemon")
-    parser.add_argument(
-        "--release", action="store_true", help="allow charging, then exit"
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--check", action="store_true", help="only tell whether this laptop is supported"
+    )
+    action.add_argument(
+        "--release", action="store_true", help="end every limit, then exit"
+    )
+    action.add_argument(
+        "--after-stop",
+        action="store_true",
+        help="for systemd: end the limit, unless it is safe and better to keep it",
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-    backend = HpAcpiBackend()
-    if not backend.is_supported():
-        log.error("this laptop is not supported, or acpi_call is not loaded")
-        return EXIT_UNSUPPORTED
-    if args.release:
-        return 0 if release(backend) else 1
-    return serve(
-        backend,
-        PowerSupply(),
-        config.CONFIG_PATH,
-        control.SOCKET_PATH,
-        open_events(),
-    )
+    backend = detect.find_backend()
+    if args.check and backend == detect.UNSUPPORTED:
+        detect.wait_for_drivers()
+        backend = detect.find_backend()
+    if isinstance(backend, str):
+        if args.after_stop or (args.release and backend == detect.UNSUPPORTED):
+            return 0  # there was never a limit
+        print(f"chargewarden: {detect.EXPLANATIONS[backend]}", file=sys.stderr)
+        return EXIT_CODES[backend]
+    if args.check:
+        return 0
+
+    if isinstance(backend, HpAcpiBackend):
+        if args.release or args.after_stop:
+            return 0 if release(backend) else 1
+        daemon = Daemon(backend, PowerSupply(), config.CONFIG_PATH)
+    else:
+        if args.after_stop:
+            return 0 if after_stop(backend) else 1
+        if args.release:
+            return 0 if remove_limits(backend) else 1
+        daemon = LimitDaemon(backend, AllBatteries(), config.CONFIG_PATH)
+    return serve(daemon, backend.name, control.SOCKET_PATH, open_events())
 
 
 if __name__ == "__main__":

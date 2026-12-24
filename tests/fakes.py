@@ -102,8 +102,9 @@ class FakeBackend(Backend):
     def apply(self, mode: ChargeMode) -> None:
         if self.broken:
             raise BackendError("broken")
-        self.applied.append(mode)
         time.sleep(self.delay)
         if not self.stubborn:
             self.mode = mode
+        # Last, because tests wait for it and then change the mode themselves.
+        self.applied.append(mode)
         self.on_apply()

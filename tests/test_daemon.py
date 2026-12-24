@@ -428,12 +428,12 @@ SERVICE_SCRIPT = """
 import sys
 from pathlib import Path
 from chargewarden.backends.hp_acpi import HpAcpiBackend
-from chargewarden.daemon import serve
+from chargewarden.daemon import Daemon, serve
 from chargewarden.power import PowerSupply
 root = Path(sys.argv[1])
 backend = HpAcpiBackend(root / "call", root / "board", root / "lock")
-sys.exit(serve(backend, PowerSupply(root / "power"), root / "config.toml",
-               root / "sock", None))
+service = Daemon(backend, PowerSupply(root / "power"), root / "config.toml")
+sys.exit(serve(service, backend.name, root / "sock", None))
 """
 
 
