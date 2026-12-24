@@ -100,6 +100,54 @@ class CheckTest(DaemonTestCase):
         self.assertEqual(len(logs.output), 1)
 
 
+class ChangeLimitsTest(DaemonTestCase):
+    def setUp(self):
+        super().setUp()
+        self.check(80)
+        self.assertIs(self.backend.mode, STOPPED)
+        self.backend.applied.clear()
+
+    def test_below_the_new_max_charges_right_away(self):
+        self.daemon.set_limits(Limits(75, 90))
+        self.assertEqual(self.backend.applied, [ALLOWED])
+
+    def test_keep_still_applies_afterwards(self):
+        self.daemon.set_limits(Limits(75, 90))
+        self.assertEqual(self.check(89), [])
+        self.assertEqual(self.check(90), [STOPPED])
+        self.assertEqual(self.check(80), [])
+        self.assertEqual(self.check(75), [ALLOWED])
+
+    def test_at_or_above_the_new_max_stays_stopped(self):
+        for limits in (Limits(70, 80), Limits(60, 70)):
+            with self.subTest(limits=limits):
+                self.daemon.set_limits(limits)
+                self.assertIs(self.backend.mode, STOPPED)
+                self.assertEqual(self.backend.applied, [])
+
+    def test_same_limits_change_nothing(self):
+        self.check(78)
+        self.daemon.set_limits(Limits(75, 80))
+        self.assertEqual(self.backend.applied, [])
+
+    def test_on_battery_it_takes_effect_when_the_charger_is_connected(self):
+        self.check(79, on_ac=False)
+        self.daemon.set_limits(Limits(75, 90))
+        self.assertEqual(self.backend.applied, [])
+        self.assertEqual(self.check(79, on_ac=True), [ALLOWED])
+
+    def test_on_battery_above_the_new_max_keeps_the_earlier_stop(self):
+        self.check(79, on_ac=False)
+        self.daemon.set_limits(Limits(60, 70))
+        self.assertEqual(self.check(65, on_ac=True), [STOPPED])
+
+    def test_reset_follows_the_same_rule(self):
+        self.daemon.set_limits(Limits(50, 60))
+        self.check(78)
+        self.daemon.reset()
+        self.assertIs(self.backend.mode, ALLOWED)
+
+
 class FullTest(DaemonTestCase):
     def test_one_charge_to_100_then_back_to_the_limits(self):
         self.check(80)

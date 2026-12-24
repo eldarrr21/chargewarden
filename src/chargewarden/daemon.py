@@ -74,8 +74,17 @@ class Daemon:
         }
 
     def set_limits(self, limits: Limits) -> None:
-        """Save and use new limits. If saving fails, nothing changes."""
+        """Save and use new limits. If saving fails, nothing changes.
+
+        Below the new max, changed limits allow charging right away instead of
+        keeping an earlier stop until the level drops to min.
+        """
         config.save(limits, self._config_path)
+        if limits != self.limits:
+            log.info("limits changed to %d to %d", limits.min, limits.max)
+            level = self._power.read().level
+            if level is not None and level < limits.max:
+                self._wanted = ChargeMode.ALLOWED  # what KEEP will now keep
         self.limits = limits
         self.config_error = None
         self.check()

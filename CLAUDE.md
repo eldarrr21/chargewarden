@@ -93,6 +93,9 @@ the later GUI. Config in `/etc/chargewarden/config.toml`.
 - On AC and level >= max: STOP. Level <= min: ALLOW. In between: KEEP.
 - KEEP needs a remembered state. After a start with a level between min and max,
   use the mode the firmware reports.
+- When the user changes the limits and the level is below the new max: ALLOW right
+  away, even between min and max. On battery this takes effect when the charger is
+  connected. Setting the same limits again changes nothing.
 - On battery: no action needed.
 - Check every 20 to 30 seconds. Apply the wanted mode again at start, after
   resume, when the charger is reconnected, and when the read mode differs.
