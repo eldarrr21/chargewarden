@@ -127,7 +127,12 @@ def wait_for_unmount(folder):
         subprocess.run(["fusermount3", "-u", "-z", mount], check=False)
 
 
-def check(name, seen, menu_open=True, **expected):
+# Pixels below an open menu: up to the edge of the panel, or to the next row of tiles.
+# check_space() compares both with GNOME's own Power Mode menu.
+SPACE_LAST, SPACE_ROW = 19, 12
+
+
+def check(name, seen, menu_open=True, space=SPACE_LAST, **expected):
     for key, value in expected.items():
         actual = seen[key]
         good = value in actual if key in ("message", "notes") else actual == value
@@ -135,7 +140,44 @@ def check(name, seen, menu_open=True, **expected):
             raise SystemExit(f"{name}: {key} is {actual!r}, expected {value!r}")
     if seen["ellipsized"] or seen["menuOpen"] != menu_open:
         raise SystemExit(f"{name}: a text is cut off or the menu is wrong: {seen}")
+    if menu_open and seen["space"] != space:
+        raise SystemExit(f"{name}: {seen['space']} px below the menu, not {space}")
     print("ok:", name)
+
+
+def check_space():
+    """The panel makes room for every line, also when the text changes."""
+    for lang in ("en", "de"):
+        for name, options, lines in (
+            ("charging", ("--level", "62"), 1),
+            ("full charge", ("--level", "62"), 2),
+            ("above the limit", ("--level", "87"), {"en": 3, "de": 4}[lang]),
+            ("on battery", ("--level", "78", "--on-battery", "--not-admin"), None),
+        ):
+            steps = [["power-mode", "below"], ["power-mode", "above"], ["open"]]
+            if name == "full charge":
+                steps.append(["preset", "full"])
+            seen, _ = run_shell(lang, steps, options)
+            for step, space in zip(seen, (SPACE_LAST, SPACE_ROW)):
+                if step["reference"] != space:
+                    raise SystemExit(f"Power Mode has {step['reference']} px, not {space}")
+            check(f"{lang}: space, {name}", seen[-1], **({"lines": lines} if lines else {}))
+
+        # While the menu is open: other texts, and the slider disappears and comes back.
+        steps = [["text", "\n".join(["x"] * lines)] for lines in (1, 4, 2, 3, 1)]
+        steps += [["text", "word " * count] for count in (5, 12, 20, 28, 5)]
+        steps += [["preset", id] for id in ("full", "full", "full", "long")]
+        for place, space in (([], SPACE_LAST), ([["tile-below"]], SPACE_ROW)):
+            seen, _ = run_shell(lang, [*place, ["open"], *steps])
+            changes = seen[len(place) + 1:]
+            if {step["lines"] for step in changes[5:10]} != {1, 2, 3, 4}:
+                raise SystemExit("the texts do not have 1 to 4 lines")
+            if [step["limit"] for step in changes[10:]] != [False, True, False, True]:
+                raise SystemExit("the slider did not disappear and come back")
+            for step in changes:
+                check(f"{lang}: {space} px after {step['step'][:20]!r}", step, space=space)
+                if step["spaces"] != [space]:  # in every frame
+                    raise SystemExit(f"the space changed for a moment: {step['spaces']}")
 
 
 def check_full_charge():
@@ -271,6 +313,7 @@ def main():
           active=["long"])
     check("the slider turns it on", drag, subtitle="Stops at 80%", checked=True)
 
+    check_space()
     check_full_charge()
     check_colors()
 

@@ -5,9 +5,11 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const sleep = ms => new Promise(resolve => {
     GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
@@ -98,6 +100,28 @@ export default class Driver extends Extension {
             return shown ? (shown - released) / 1000 : null;
         };
 
+        // From the lower edge of an open menu to what comes next: the edge of the panel
+        // or the next row of tiles. Negative if the menu sticks out.
+        const spaceBelow = item => {
+            const bottomOf = actor => actor.get_transformed_position()[1] +
+                actor.get_transformed_size()[1];
+            const end = bottomOf(item.menu.box);
+            const tops = menu._grid.get_children()
+                .filter(other => other instanceof St.Widget && other.visible)
+                .map(other => other.get_transformed_position()[1])
+                .filter(top => top > item.get_transformed_position()[1] + 1);
+            const next = tops.length ? Math.min(...tops) : bottomOf(menu.box);
+            return Math.round((next - end) * 10) / 10;
+        };
+        // GNOME's own Power Mode tile, which is hidden here: there is no such service.
+        const powerMode = Main.panel.statusArea.quickSettings
+            ._powerProfiles.quickSettingsItems[0];
+        for (const name of ['Performance', 'Balanced', 'Power Saver']) {
+            powerMode._profileSection.addMenuItem(
+                new PopupMenu.PopupImageMenuItem(name, 'power-profile-balanced-symbolic'));
+        }
+        powerMode.menuEnabled = true;
+
         find();
         let renders = 0;
         const render = tile._renderStatus;
@@ -106,7 +130,12 @@ export default class Driver extends Extension {
             render.apply(tile, values);
         };
         for (const [step, ...args] of JSON.parse(GLib.getenv('DRIVER_STEPS'))) {
-            let ms, held;
+            let ms, held, reference;
+            const spaces = new Set(); // in every frame of this step
+            const paintId = global.stage.connect('after-paint', () => {
+                if (tile.menu.isOpen && tile.menu.actor.height > 0)
+                    spaces.add(spaceBelow(tile));
+            });
             if (step === 'time') { // subtitle to wait for, then a preset or a drag
                 const [subtitle, id, ...range] = args;
                 ms = await timeUntil(
@@ -162,14 +191,34 @@ export default class Driver extends Extension {
                 Main.extensionManager.enableExtension(uuid);
                 await sleep(500);
                 find();
+            } else if (step === 'text') { // any message, to get a number of lines
+                [tile._message.text] = args;
+            } else if (step === 'power-mode') {
+                // Show it 'below' or 'above' our tile, measure its menu, hide it again.
+                powerMode.visible = true;
+                if (args[0] === 'below')
+                    menu._grid.set_child_above_sibling(powerMode, tile);
+                else
+                    menu._grid.set_child_below_sibling(powerMode, tile);
+                menu.open(false);
+                await sleep(700);
+                powerMode.menu.open(false);
+                await sleep(700);
+                reference = spaceBelow(powerMode);
+                powerMode.menu.close(false);
+                powerMode.visible = false;
+            } else if (step === 'tile-below') { // our tile is no longer the last one
+                menu._grid.set_child_above_sibling(powerMode, tile);
+                powerMode.visible = true;
             } else if (step === 'wait') {
                 await sleep(args[0]);
             } else if (step === 'shot') {
                 pointer.notify_absolute_motion(now(), 5, 700); // no hover effects
                 await sleep(300);
-                await this._screenshot(args[0], [tile, tile.menu.box]);
+                await this._screenshot(args[0], [tile, tile.menu.box], menu.box);
             }
             await sleep(700);
+            global.stage.disconnect(paintId);
             results.push({
                 step: [step, ...args].join(' '),
                 ms,
@@ -198,20 +247,26 @@ export default class Driver extends Extension {
                 ellipsized: [tile._message, tile._notes].some(label =>
                     label.clutter_text.get_layout().is_ellipsized()),
                 size: tile.menu.box.get_transformed_size(),
+                lines: tile._message.clutter_text.get_layout().get_line_count(),
+                space: spaceBelow(tile),
+                spaces: [...spaces],
+                reference,
             });
         }
         return results;
     }
 
-    /** Save only the area around the given actors. */
-    async _screenshot(path, actors) {
+    /** Save only the area around the given actors, down to the edge of the panel. */
+    async _screenshot(path, actors, panel) {
         const margin = 14;
         const boxes = actors.map(actor =>
             [...actor.get_transformed_position(), ...actor.get_transformed_size()]);
         const left = Math.min(...boxes.map(([x]) => x)) - margin;
         const top = Math.min(...boxes.map(([, y]) => y)) - margin;
         const right = Math.max(...boxes.map(([x, , width]) => x + width)) + margin;
-        const bottom = Math.max(...boxes.map(([, y, , height]) => y + height)) + margin;
+        const bottom = margin + Math.max(
+            panel.get_transformed_position()[1] + panel.get_transformed_size()[1],
+            ...boxes.map(([, y, , height]) => y + height));
         const stream = Gio.File.new_for_path(path).replace(
             null, false, Gio.FileCreateFlags.NONE, null);
         await new Promise((resolve, reject) => {

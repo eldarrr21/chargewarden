@@ -104,7 +104,8 @@ switch and answered only after the firmware call.
 | Battery event after charging was allowed | about 4 s after the write |
 
 The later 0.2.0 build with the faster menu, the on/off switch and the check marks also
-passed, reported by the user.
+passed, reported by the user. So did cancelling a full charge with a second click, and
+the fix for the preset that stayed grey.
 
 Not possible to speed up: the write and the battery event. So the service answers before
 the write, and the menu does not wait for the answer.
@@ -121,8 +122,8 @@ The sleep and shutdown tests are skipped for now. Do not claim that they work.
   stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
 - Whether "off" survives a reboot.
-- Cancelling a full charge with a second click, and the fix for the preset that stayed
-  grey. With fake hardware in a separate GNOME Shell 46 both passed on 2026-12-24.
+- The space below the menu with messages of several lines. In a separate GNOME Shell 46
+  it passed on 2026-12-24.
 
 The steps are in `docs/hardware-tests.md`.
 
@@ -229,6 +230,9 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
   the input, and GNOME returns the focus afterwards, which made that row active again. So
   the slider takes the key focus when a drag begins.
 - The active preset has only a check mark, no background: that looks like the hover color.
+- Quick Settings asks for the height of a menu without a width, and wrapped text then
+  counts as one line. `WrappingMenuLayout` answers for the real width. No fixed heights
+  or margins. The shell test compares the space below with GNOME's Power Mode menu.
 - Min is always max minus 5. The slider sends on release, or after a short pause with
   the keyboard or wheel. It asks for the status only while Quick Settings is open.
 - Texts are in `translations.js` (English and German), not gettext, so that the .deb

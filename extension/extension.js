@@ -34,6 +34,19 @@ function wrappingLabel(params) {
     return label;
 }
 
+// Quick Settings asks how high a menu is without saying how wide it will be, both for
+// the space in the panel and for the opening animation. Wrapped text then counts as a
+// single line. So answer for the width that the menu really gets: that of its parent.
+const WrappingMenuLayout = GObject.registerClass(
+class WrappingMenuLayout extends Clutter.BinLayout {
+    vfunc_get_preferred_height(container, forWidth) {
+        const parent = container.get_parent();
+        if (forWidth < 0 && parent)
+            [, forWidth] = parent.get_preferred_width(-1);
+        return super.vfunc_get_preferred_height(container, forWidth);
+    }
+});
+
 const PresetItem = GObject.registerClass(
 class PresetItem extends PopupMenu.PopupMenuItem {
     _init(name, value, onChosen) {
@@ -96,6 +109,7 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
 
     _buildMenu(gicon) {
         const t = this._t;
+        this.menu.actor.layout_manager = new WrappingMenuLayout();
         this.menu.setHeader(gicon, t('Battery limit'));
 
         this._message = wrappingLabel({style_class: 'chargewarden-message'});
