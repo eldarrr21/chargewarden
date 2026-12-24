@@ -105,7 +105,8 @@ switch and answered only after the firmware call.
 
 The later 0.2.0 build with the faster menu, the on/off switch and the check marks also
 passed, reported by the user. So did cancelling a full charge with a second click, and
-the fix for the preset that stayed grey.
+the fix for the preset that stayed grey, and the space below the menu with messages of
+several lines.
 
 Not possible to speed up: the write and the battery event. So the service answers before
 the write, and the menu does not wait for the answer.
@@ -121,9 +122,7 @@ The sleep and shutdown tests are skipped for now. Do not claim that they work.
 - Does the stop mode survive sleep? (After a reboot or shutdown it does not matter:
   stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
-- Whether "off" survives a reboot.
-- The space below the menu with messages of several lines. In a separate GNOME Shell 46
-  it passed on 2026-12-24.
+- Whether "off" survives a reboot (no result reported).
 
 The steps are in `docs/hardware-tests.md`.
 
