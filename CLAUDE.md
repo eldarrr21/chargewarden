@@ -115,6 +115,12 @@ With fake hardware as slow as this, from a click to the screen: 1.2 s before, be
 now. The service starts the write about 0.16 s after a request. If another write is
 running, it has to wait for that first: up to about 1.2 s.
 
+### Update to 0.3.0 on real hardware, board 8BA5, 2026-12-24
+
+Passed, reported by the user: all eight checks of section 12 in `docs/hardware-tests.md`,
+including that "off" survives a reboot. This tests the HP backend only, not the sysfs
+backend.
+
 ### Not tested yet on 8BA5
 
 The sleep and shutdown tests are skipped for now. Do not claim that they work.
@@ -122,7 +128,6 @@ The sleep and shutdown tests are skipped for now. Do not claim that they work.
 - Does the stop mode survive sleep? (After a reboot or shutdown it does not matter:
   stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
-- Whether "off" survives a reboot (no result reported).
 
 The steps are in `docs/hardware-tests.md`.
 

@@ -16,9 +16,8 @@ shutdown.
 | 8. Uninstall | passed, 2026-12-24 |
 | 9. The .deb package | passed, 2026-12-24: install, status, remove, reinstall |
 | 10. Update and GNOME menu | passed, 2026-12-24: the update from 0.1.0 kept the limits, and the menu works after logging out and in |
-| 11. Speed, on and off | passed, 2026-12-24: the speed, the on/off switch, the check marks, cancelling a full charge, the grey preset and the space below the menu. No result recorded for "off" after a reboot |
-
-| 12. Update to 0.3.0 | **not tested** |
+| 11. Speed, on and off | passed, 2026-12-24: the speed, the on/off switch, the check marks, cancelling a full charge, the grey preset and the space below the menu. "Off" after a reboot: passed with 0.3.0, see 12 |
+| 12. Update to 0.3.0 | passed, 2026-12-24: all eight checks, including "off" after a reboot |
 | 13. Laptops with the kernel files | not on this laptop |
 
 The boxes below stay empty, so that the list can be used for other laptops.
