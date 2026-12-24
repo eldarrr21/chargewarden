@@ -1,5 +1,5 @@
 name: Report a laptop
-description: Tell us about a laptop that ChargeWarden does not support yet
+description: Tell us whether ChargeWarden works on your laptop
 title: "Laptop: "
 body:
   - type: markdown
@@ -11,6 +11,27 @@ body:
         firmware calls can leave the battery disabled.
 
         Do not post serial numbers or complete `dmidecode` output.
+  - type: dropdown
+    id: result
+    attributes:
+      label: Does ChargeWarden work on this laptop?
+      description: |
+        To find out, connect the charger and choose a limit below the current level, such
+        as `chargewarden set 55 60`. Charging should stop within a minute. Then choose a
+        limit above the level: charging should start.
+      options:
+        - It works
+        - It doesn't work
+        - ChargeWarden says that this laptop is not supported
+        - I haven't installed it
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of ChargeWarden
+      description: "`chargewarden status`. If something doesn't work, please also add `journalctl -u chargewarden -b | tail -50`"
+      render: text
   - type: input
     id: model
     attributes:
@@ -40,6 +61,13 @@ body:
     attributes:
       label: Distribution
       placeholder: Ubuntu 24.04
+  - type: checkboxes
+    id: other-programs
+    attributes:
+      label: Other programs that limit charging
+      options:
+        - label: TLP is installed
+        - label: '"Preserve Battery Health" in the GNOME settings is on'
   - type: textarea
     id: kernel-files
     attributes:

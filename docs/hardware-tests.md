@@ -18,6 +18,9 @@ shutdown.
 | 10. Update and GNOME menu | passed, 2026-12-24: the update from 0.1.0 kept the limits, and the menu works after logging out and in |
 | 11. Speed, on and off | passed, 2026-12-24: the speed, the on/off switch, the check marks, cancelling a full charge, the grey preset and the space below the menu. No result recorded for "off" after a reboot |
 
+| 12. Update to 0.3.0 | **not tested** |
+| 13. Laptops with the kernel files | not on this laptop |
+
 The boxes below stay empty, so that the list can be used for other laptops.
 
 ## Before you start
@@ -158,3 +161,33 @@ connected and follow the log.
 - [ ] Reboot: the tile still says "Off", and `chargewarden status` shows your limits
 - [ ] Click the tile again: the limits apply at once
 - [ ] `chargewarden off`, then `chargewarden on`: the tile follows within a few seconds
+
+## 12. Update to 0.3.0 on board 8BA5
+
+Nothing should look or behave differently from 0.2.0.
+
+- [ ] `sudo apt install ./dist/chargewarden_0.3.0_all.deb`: no error, and
+      `apt-mark showmanual acpi-call-dkms` or `dpkg -s acpi-call-dkms` still finds it
+- [ ] `chargewarden --version` says `0.3.0`. `chargewarden status` shows your earlier
+      limits, no `Problem:`, no `Model:` and no `Warning:` line
+- [ ] `journalctl -u chargewarden -b | grep using` ends with `using hp-acpi`
+- [ ] Log out and in: the menu looks as before, without a line about the laptop model
+- [ ] Choose a limit below the battery level: charging stops. Choose one above: it starts
+- [ ] `sudo systemctl stop chargewarden`: the battery charges. Start it again
+- [ ] `sudo systemctl kill -s KILL chargewarden`: the log shows `charging allowed`, then
+      the service starts again
+- [ ] Turn the limit off, reboot: it is still off. Turn it on again
+
+## 13. Laptops with the kernel files
+
+For every laptop that is not board 8BA5.
+
+- [ ] `chargewarden status` shows the limits that the laptop really uses. Compare with
+      `grep . /sys/class/power_supply/*/charge_control_*`
+- [ ] A limit below the battery level: charging stops within a minute
+- [ ] A limit above the battery level: charging starts
+- [ ] `chargewarden off`: it charges past the limit, and `charge_types` (Dell) is as before
+- [ ] Reboot with the limit on: right after the start, the kernel files still have it, or
+      the service sets it again
+- [ ] Sleep and shutdown with the charger connected: is the battery still at max?
+- [ ] `sudo apt remove chargewarden`: it charges to 100%

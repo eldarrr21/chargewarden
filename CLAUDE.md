@@ -6,8 +6,8 @@ charge level to extend battery life. The package name is `chargewarden`.
 - **Max:** stop charging at or above this level.
 - **Min:** start charging again at or below this level. It does NOT stop the
   battery from draining when unplugged. Say so clearly in the UI and README.
-- **Goal:** one app for many laptop brands. HP is the first backend. The standard
-  kernel files (ThinkPad, Dell, ASUS and others) come next.
+- **Goal:** one app for many laptop brands. Board `8BA5` uses the HP backend, every
+  other laptop with `charge_control_end_threshold` the sysfs backend.
 
 ## Test laptop
 
@@ -133,11 +133,14 @@ Another HP model also cleared the stop mode on unplugging. Do not rely on it sta
 1. The only `SBCO` mode values allowed anywhere in the code are `0` and `5`.
    Another project reports that `6` and `7` trigger ship/storage modes that can
    leave the battery disabled. Enforce this in code and with a test.
-2. Enable the HP backend only on boards in an allowlist. It starts with `8BA5`.
+2. Enable the HP backend only on boards in an allowlist. It starts with `8BA5`. These
+   boards never use the sysfs backend. The sysfs backend has no list.
 3. Never write to embedded controller registers directly.
 4. If the battery level can't be read, allow charging.
-5. Stopping, uninstalling or crashing must end with charging allowed
-   (`ExecStopPost` in the systemd unit).
+5. HP backend: stopping, uninstalling or crashing must end with charging allowed
+   (`ExecStopPost` in the systemd unit), because it blocks charging completely.
+   Sysfs backend: "off", a stop by hand and uninstalling remove the limit. It stays set
+   after a crash, for a shutdown or reboot, and during an update.
 6. The GUI and CLI never run as root. Only the service touches the hardware.
 7. Tests must never touch `/proc/acpi/call` or real `/sys` files. Use fakes.
 8. **Claude: never run a command that writes to `/proc/acpi/call` or needs sudo
@@ -149,12 +152,15 @@ Another HP model also cleared the stop mode on unplugging. Do not rely on it sta
 src/chargewarden/policy.py            pure decision logic
 src/chargewarden/backends/base.py     is_supported(), get_status(), apply()
 src/chargewarden/backends/hp_acpi.py  HP backend
-src/chargewarden/backends/sysfs.py    standard kernel files (later)
+src/chargewarden/backends/sysfs.py    standard kernel files, one battery at a time
+src/chargewarden/detect.py            which backend, tested models, link to the form
+src/chargewarden/conflicts.py         notices TLP and GNOME's own limit
 src/chargewarden/config.py            load, validate, save
 src/chargewarden/power.py             battery level and charger state
 src/chargewarden/uevents.py           battery and charger events from the kernel
 src/chargewarden/control.py           socket between the service and its clients
-src/chargewarden/daemon.py            main loop
+src/chargewarden/daemon.py            main loop and the logic for the HP backend
+src/chargewarden/limit_daemon.py      the same for the sysfs backend, after_stop()
 src/chargewarden/cli.py               status, on, off, set, full, reset
 extension/                            GNOME Shell extension, only in the .deb
 packaging/                            systemd units, install and uninstall
@@ -162,7 +168,9 @@ packaging/build-deb.sh, packaging/deb/  .deb package, built with dpkg-deb only
 .github/                              tests, .deb on version tags, issue template
 docs/hardware-tests.md                checklist for the real laptop
 tests/
+tests/fake_drivers.py                 behaves like the kernel drivers of each brand
 tests/extension/try_in_shell.py       the menu in a separate GNOME Shell, fake hardware
+tests/extension/try_in_containers.sh  the same with other GNOME versions, in Docker
 ```
 
 Python 3, standard library only for the service and CLI. GTK4 with libadwaita for
@@ -172,11 +180,39 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
 
 - `install.sh` uses `/usr/local` and `/etc/systemd/system`, the .deb uses `/usr`. Both
   use `/etc/chargewarden`. Each refuses to install next to the other.
+- `acpi-call-dkms` is only suggested: other laptops don't need it, and a module that
+  can't be built would break the installation.
+- `ExecCondition` runs `daemon.py --check`. On an unsupported laptop (exit code 3) or an
+  `8BA5` without acpi_call (4), systemd skips the service, which is not a failure.
+- `/run/chargewarden-update` exists while a new version is installed. It tells
+  `--after-stop` to keep a limit in the kernel files.
 - The version is in `src/chargewarden/__init__.py`, `pyproject.toml` and
   `extension/metadata.json`. A tag `vX.Y.Z` must match it. It creates a draft
   release, which is published by hand.
 
-## Behaviour
+## Sysfs backend
+
+- Not tested on any real laptop yet. `TESTED_MODELS` in `detect.py` is empty. Add a model
+  only after a report that it works.
+- Max is written first if it is at least 5 above the current min, otherwise min. This one
+  rule suits ThinkPad (refuses min above max) and Dell (moves the value silently).
+- Afterwards the values are read back. If max is wrong, it is written last: MSI keeps min
+  and max in one number.
+- A refused max (EINVAL): try 80, because LG only accepts 80 and 100.
+- No limit is 0 and 100. If the driver raises the 0 (Dell: 50), min becomes 95, or the
+  battery would only be charged below 50.
+- Dell uses the levels only with `charge_types` "Custom". The old type is saved in
+  `/var/lib/chargewarden/charge_types.json` before the change, and only deleted there
+  after it was restored.
+- The service writes only if the driver reports something else than after the last write.
+  Unreadable is no evidence: write once, then again only after sleep or a replug.
+- While off it writes nothing, so that other programs can set a limit.
+- Two batteries get the same limits, and an error of one does not stop the other.
+- The status has extra keys: `cap` (the real values), `has_min`, `warnings`, `tested`,
+  `report_url`. The HP status does not have them, so its CLI output and menu stay as
+  they were.
+
+## Behaviour of the HP backend
 
 - Defaults: min 75, max 80. Require `min <= max - 5`.
 - On AC and level >= max: STOP. Level <= min: ALLOW. In between: KEEP.
@@ -207,14 +243,17 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
 - Before sleep: decide after the sleep test. Option: stop charging before sleep.
 - `full` allows one charge to 100 percent, then returns to the limits. `on`, `off`,
   `set` and `reset` cancel it.
-- Warn if TLP or GNOME's own charge limit is active, once the sysfs backend exists.
+- TLP's and GNOME's own charge limit can't affect this laptop, so there is no warning.
 
 ## GNOME extension
 
-- GNOME 46 only. One "Battery limit" tile in Quick Settings, no icon in the top bar,
+- GNOME 46 to 50. Declare a version only if all of `try_in_shell.py` passes with it.
+  47 to 50 ran in containers on 2026-12-24, not in a real login. In that test the pointer
+  must not start in the hot corner, see `driver/extension.js`.
+- One "Battery limit" tile in Quick Settings, no icon in the top bar,
   and GNOME's own battery button stays as it is.
 - Only talks to the control socket, asynchronously. The one exception: it reads the exit
-  code of the service from systemd, to recognise an unsupported laptop.
+  code of `ExecCondition` from systemd, to recognise an unsupported laptop.
 - Clicking the tile turns the limit on or off, the arrow opens the menu. If there is
   nothing to switch, or the service refuses, the menu opens and says why.
 - The menu shows a change at once: `predict()` in `messages.js` follows the rules of
@@ -247,7 +286,7 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
    tests on the real laptop
 6. README, license, GitHub Actions, .deb
 7. GNOME Shell extension (v0.2.0)
-8. sysfs backend, then the GUI
+8. sysfs backend (v0.3.0), then the GUI
 9. Propose board `8BA5` for the charge control list in the Linux `hp-wmi` driver
 
 Finish and test one milestone before starting the next.
