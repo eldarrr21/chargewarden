@@ -1,11 +1,12 @@
 [Unit]
 Description=ChargeWarden battery charge limiter
+# Loads the kernel module that provides /proc/acpi/call.
 Wants=modprobe@acpi_call.service
 After=modprobe@acpi_call.service
 
 [Service]
 Type=notify
-Environment=PYTHONPATH=/usr/lib/chargewarden
+Environment=PYTHONPATH=/usr/local/lib/chargewarden
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/bin/python3 -m chargewarden.daemon
 # Runs after every kind of stop, including a crash or kill: always end with

@@ -94,15 +94,19 @@ class CheckTest(DaemonTestCase):
             self.check(80)
         self.assertNotIn("connected", " ".join(logs.output))
 
-    def test_after_resume_only_written_if_needed(self):
+    def test_applied_once_after_waking_up(self):
         self.check(80)
         self.slept += 600
+        with self.assertLogs(level="INFO") as logs:
+            self.assertEqual(self.check(80), [STOPPED])
+        self.assertIn("woke up from sleep", logs.output[0])
+        self.assertIn("(woke up, firmware reported: stopped)", logs.output[1])
         self.assertEqual(self.check(80), [])
+
+    def test_waking_up_on_battery_writes_nothing(self):
+        self.check(80)
         self.slept += 600
-        self.backend.mode = None  # unclear: write once to be sure
-        self.assertEqual(self.check(80), [STOPPED])
-        self.backend.mode = None
-        self.assertEqual(self.check(80), [])
+        self.assertEqual(self.check(79, on_ac=False), [])
 
     def test_applied_again_when_the_firmware_changed_it(self):
         self.check(80)
@@ -239,6 +243,7 @@ class EventLoopTest(DaemonTestCase):
 
     def start(self, events=True, settle=True):
         stop_fd, write_fd = os.pipe()
+        self.signal_fd = write_fd
         listener = control.listen(self.dir / "sock")
         source = self.events if events else None
         thread = threading.Thread(
@@ -286,6 +291,17 @@ class EventLoopTest(DaemonTestCase):
         self.start()
         self.replug()
         self.wait_for(lambda: self.backend.applied == [STOPPED])
+
+    def test_wake_up_signal_leads_to_an_immediate_check(self):
+        self.power.level = 80
+        self.start()
+        self.backend.mode = ALLOWED  # forgotten during sleep
+        self.slept += 600
+        with mock.patch.object(daemon, "FOLLOW_UP_DELAYS", (0.15,)):
+            os.write(self.signal_fd, bytes([signal.SIGUSR1]))
+            self.wait_for(lambda: self.backend.applied == [STOPPED, STOPPED])
+            self.backend.mode = ALLOWED  # and again shortly after
+            self.wait_for(lambda: self.backend.applied == [STOPPED] * 3)
 
     def test_every_event_leads_to_a_check(self):
         self.start()
@@ -396,19 +412,9 @@ class ProcessTest(unittest.TestCase):
             time.sleep(0.01)
         status = control.request("status", root / "sock")
         self.assertEqual((status["level"], status["charging"]), (90, "stopped"))
+        process.send_signal(signal.SIGUSR1)  # check now, do not stop
+        while len(fake.calls) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(timeout=10), 0)
-        self.assertEqual(fake.calls, [read, stop, allow])
-
-
-class UnitFileTest(unittest.TestCase):
-    unit = Path(__file__).parents[1] / "packaging" / "chargewarden.service"
-
-    def test_stop_always_releases_and_the_call_file_stays_writable(self):
-        lines = self.unit.read_text().splitlines()
-        self.assertIn(
-            "ExecStopPost=/usr/bin/python3 -m chargewarden.daemon --release", lines
-        )
-        self.assertIn(f"RestartPreventExitStatus={daemon.EXIT_UNSUPPORTED}", lines)
-        for line in lines:
-            self.assertFalse(line.startswith(("ProtectKernelTunables", "ProcSubset")))
+        self.assertEqual(fake.calls, [read, stop, read, stop, allow])

@@ -1,0 +1,85 @@
+# Hardware test checklist
+
+For board 8BA5, after `sudo packaging/install.sh`. Write down what you see: some
+results are unknown, and those decide what the app has to do before sleep and
+shutdown.
+
+Follow the log in a second terminal:
+
+    journalctl -u chargewarden -f -o short-precise
+
+"Stopped state" below means: charger connected, battery at or above max, and
+`chargewarden status` shows `stopped`. If the battery is too low for that, choose
+lower limits with `chargewarden set`.
+
+## 1. After installing
+
+- [ ] `chargewarden status` works without sudo and shows no `Problem:` line
+- [ ] `systemctl is-enabled chargewarden chargewarden-resume` says `enabled` twice
+- [ ] Replug the charger: `applied again` appears right away
+
+## 2. Killed service
+
+Start in the stopped state.
+
+- [ ] `sudo systemctl kill --kill-whom=main --signal=SIGKILL chargewarden`
+- [ ] The log shows `charging allowed` right after the kill
+- [ ] About 5 seconds later the service starts again and stops charging
+- [ ] `sudo systemctl stop chargewarden`: the log shows `charging allowed`, and the
+      battery charges
+- [ ] `sudo systemctl start chargewarden`: charging stops again
+
+Optional, takes up to 4 minutes, a service that hangs:
+
+- [ ] `sudo systemctl kill --kill-whom=main --signal=SIGSTOP chargewarden`
+- [ ] The log shows `Watchdog timeout`, then `charging allowed`, then a new start
+
+## 3. Sleep in the stopped state
+
+- [ ] Note the level, then sleep for at least 30 minutes with the charger connected
+- [ ] After waking up, `woke up from sleep` and `applied again` appear right away
+- [ ] Note what `firmware reported:` says. `stopped`: the mode survived the sleep.
+      `allowed`: it did not
+- [ ] Note the level again. Did it rise?
+
+## 4. Sleep while charging
+
+- [ ] Set limits so that the battery is charging and max is about 5% above the level
+- [ ] Sleep for at least 45 minutes with the charger connected
+- [ ] Note the level after waking up. Above max means that it charges past max while
+      asleep
+
+## 5. Charger connected during sleep
+
+Start in the stopped state.
+
+- [ ] Unplug, sleep, wait a minute, connect the charger, wait 10 minutes, wake up
+- [ ] Charging is stopped right after waking up
+- [ ] Note both levels
+
+## 6. Reboot
+
+Start in the stopped state.
+
+- [ ] Reboot. Do not start anything by hand
+- [ ] `systemctl is-active chargewarden` says `active`
+- [ ] `lsmod | grep acpi_call` shows the module
+- [ ] `chargewarden status` shows `stopped` and your limits
+- [ ] `journalctl -b -1 -u chargewarden | tail` ends with `charging allowed`
+
+## 7. Shutdown
+
+Start in the stopped state.
+
+- [ ] Note the level, shut down, leave the charger connected for 30 minutes
+- [ ] Start the laptop and note the level at once. It will probably be higher,
+      because stopping the service allows charging
+
+## 8. Uninstall
+
+Start in the stopped state.
+
+- [ ] `sudo packaging/uninstall.sh` shows `charging allowed`
+- [ ] The battery charges
+- [ ] `systemctl status chargewarden` says that the unit could not be found
+- [ ] Install again if you want to keep using it

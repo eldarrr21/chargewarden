@@ -1,0 +1,13 @@
+# systemd reaches the sleep targets after waking up. SIGUSR1 tells the service to
+# check at once.
+[Unit]
+Description=Tell ChargeWarden that the laptop woke up
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+# "-": it is fine if ChargeWarden is not running.
+ExecStart=-/usr/bin/systemctl kill --kill-whom=main --signal=SIGUSR1 chargewarden.service
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

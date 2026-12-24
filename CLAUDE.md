@@ -66,11 +66,17 @@ Kernel events on replug, seen with `udevadm`:
 
 The charger is called `ACAD`, the battery `BAT0`.
 
+Replug with kernel events: passed three times at 89% with limits 75 to 80. Each
+time the firmware reported charging allowed right after the charger was connected,
+and a single write stopped it again. The checks after 2 and 5 seconds found nothing
+to correct.
+
 ### Not tested yet on 8BA5
 
-- Is a replug corrected at once, now that the service listens for kernel events?
 - Does the stop mode survive sleep, reboot, shutdown?
 - Does the laptop charge past max while asleep or shut down?
+
+The steps are in `docs/hardware-tests.md`.
 
 Another HP model also cleared the stop mode on unplugging. Do not rely on it staying.
 
@@ -102,7 +108,8 @@ src/chargewarden/uevents.py           battery and charger events from the kernel
 src/chargewarden/control.py           socket between the service and the CLI
 src/chargewarden/daemon.py            main loop
 src/chargewarden/cli.py               status, set, full, reset
-packaging/                            systemd unit, install and uninstall, .deb
+packaging/                            systemd units, install and uninstall, .deb
+docs/hardware-tests.md                checklist for the real laptop
 tests/
 ```
 
@@ -122,8 +129,10 @@ the later GUI. Config in `/etc/chargewarden/config.toml`.
 - Check every 20 to 30 seconds, and on every battery or charger event from the
   kernel (netlink uevents, only messages sent by the kernel). The regular check is
   the fallback and must work without events.
-- When the charger is connected: write the wanted mode at once, then check again
-  after about 2 and 5 seconds.
+- When the charger is connected, and after sleep: write the wanted mode at once,
+  then check again after about 2 and 5 seconds.
+- `chargewarden-resume.service` sends SIGUSR1 after waking up, which means: check
+  now. The service itself recognises sleep by the clock.
 - Otherwise write only when the read mode differs from the wanted one. Writing can
   cause a battery event, so anything else could become an endless loop. If the read
   mode is unclear or unreadable, write a new wanted mode once.

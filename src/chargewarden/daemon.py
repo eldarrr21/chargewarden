@@ -112,16 +112,18 @@ class Daemon:
         reading = self._power.read()
 
         slept = self._suspended()
-        if slept - self._slept > 1:
-            self._applied = None
+        woke_up = slept - self._slept > 1
         self._slept = slept
+        if woke_up:
+            log.info("woke up from sleep")
 
         connected = reading.on_ac and self._was_on_ac is False
         if self._was_on_ac is not None and reading.on_ac != self._was_on_ac:
             log.info("charger %s", "connected" if connected else "disconnected")
         self._was_on_ac = reading.on_ac
-        if connected:
-            # The firmware may change the mode again shortly after this.
+        # The firmware may forget the mode at these moments, also a bit later.
+        fresh_start = connected or woke_up
+        if fresh_start:
             now = time.monotonic()
             self._follow_ups = [now + delay for delay in FOLLOW_UP_DELAYS]
 
@@ -150,7 +152,7 @@ class Daemon:
 
         # Writing can cause a battery event, which leads back here. So write only
         # if the firmware reports another mode, or once if its mode is unclear.
-        if connected:
+        if fresh_start:
             needed = True
         elif reported is None:
             needed = self._applied is not wanted
@@ -170,6 +172,7 @@ class Daemon:
                 if again:
                     seen = reported.value if reported else "no clear mode"
                     reason = "charger connected, " if connected else ""
+                    reason += "woke up, " if woke_up else ""
                     log.info(
                         "charging %s applied again (%sfirmware reported: %s)",
                         wanted.value,
@@ -182,12 +185,14 @@ class Daemon:
 
     def run(
         self,
-        stop_fd: int,
+        signal_fd: int,
         listener: socket.socket,
         events: PowerEvents | None = None,
     ) -> None:
-        """Work until `stop_fd` becomes readable. Always ends allowing charging.
+        """Work until a stop signal. Always ends with charging allowed.
 
+        `signal_fd` delivers signal numbers as bytes. SIGUSR1 means check now,
+        everything else means stop.
         Without `events`, changes are only noticed by the regular check.
         """
         try:
@@ -196,13 +201,14 @@ class Daemon:
             next_regular = time.monotonic() + CHECK_INTERVAL
             while True:
                 deadline = min([next_regular, *self._follow_ups])
-                sources = [stop_fd, listener] + ([events] if events else [])
+                sources = [signal_fd, listener] + ([events] if events else [])
                 timeout = max(0.0, deadline - time.monotonic())
                 ready = select.select(sources, [], [], timeout)[0]
-                if stop_fd in ready:
-                    return
-
                 check_now = False
+                if signal_fd in ready:
+                    if set(os.read(signal_fd, 64)) != {signal.SIGUSR1}:
+                        return
+                    check_now = True
                 if events in ready:
                     try:
                         check_now = events.drain()
@@ -298,18 +304,18 @@ def serve(
     events: PowerEvents | None,
 ) -> int:
     """Run until SIGTERM or SIGINT."""
-    stop_fd, signal_fd = os.pipe()
-    os.set_blocking(signal_fd, False)
-    signal.set_wakeup_fd(signal_fd)
-    for number in (signal.SIGTERM, signal.SIGINT):
-        # The handler does nothing: Python writes to signal_fd, which ends run().
+    signal_fd, wakeup_fd = os.pipe()
+    os.set_blocking(wakeup_fd, False)
+    signal.set_wakeup_fd(wakeup_fd)
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+        # The handler does nothing: Python writes the number to wakeup_fd.
         signal.signal(number, lambda *_: None)
 
     daemon = Daemon(backend, power, config_path)
     limits = daemon.limits
     log.info("using %s, limits %d to %d", backend.name, limits.min, limits.max)
     with control.listen(socket_path) as listener:
-        daemon.run(stop_fd, listener, events)
+        daemon.run(signal_fd, listener, events)
     return 0
 
 
