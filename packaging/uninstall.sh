@@ -51,6 +51,8 @@ rm -rf "$LIB_DIR" "$RUN_DIR"
 systemctl daemon-reload
 
 echo "ChargeWarden is removed."
+echo "If you install the .deb package next, run \"hash -r\" or open a new terminal."
+echo "Otherwise this terminal may still look for $BIN_FILE."
 if [ -d "$CONFIG_DIR" ]; then
     echo "Your settings are still in $CONFIG_DIR. Delete them with:"
     echo "  sudo rm -r $CONFIG_DIR"

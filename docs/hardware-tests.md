@@ -13,8 +13,8 @@ shutdown.
 | 3. to 5. Sleep | **not tested** |
 | 6. Reboot | passed, 2026-12-24 |
 | 7. Shutdown | **not tested** |
-| 8. Uninstall | no result recorded |
-| 9. The .deb package | **not tested** |
+| 8. Uninstall | passed, 2026-12-24 |
+| 9. The .deb package | passed, 2026-12-24: install, status, remove, reinstall |
 
 The boxes below stay empty, so that the list can be used for other laptops.
 
@@ -106,7 +106,8 @@ Start with the version from `install.sh` installed, in the stopped state.
 
 - [ ] `packaging/build-deb.sh`, then `sudo apt install ./dist/chargewarden_*_all.deb`:
       refuses and points to `uninstall.sh`. The installed version still works
-- [ ] `sudo packaging/uninstall.sh`, then install the package again: works
+- [ ] `sudo packaging/uninstall.sh`, then install the package again: works.
+      Run `hash -r` or open a new terminal before the next step
 - [ ] `chargewarden status` shows your earlier limits and no `Problem:` line
 - [ ] `systemctl is-enabled chargewarden chargewarden-resume` says `enabled` twice
 - [ ] `sudo packaging/install.sh` refuses

@@ -77,6 +77,15 @@ Passed: installing with `packaging/install.sh`, a killed service (charging is al
 then the service starts again), and a reboot (the service starts by itself and applies
 the limits).
 
+### Uninstall and .deb package on real hardware, board 8BA5, 2026-12-24
+
+Passed: `packaging/uninstall.sh` (charging is allowed again), and the .deb package:
+install, status, remove (charging is allowed again) and reinstall. The tests on GitHub
+Actions pass.
+
+After switching from `install.sh` to the .deb in the same terminal, bash still looked
+for `/usr/local/bin/chargewarden`. `hash -r` or a new terminal fixes that.
+
 ### Not tested yet on 8BA5
 
 The sleep and shutdown tests are skipped for now. Do not claim that they work.
@@ -84,7 +93,7 @@ The sleep and shutdown tests are skipped for now. Do not claim that they work.
 - Does the stop mode survive sleep? (After a reboot or shutdown it does not matter:
   stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
-- Installing, updating and removing the .deb package on the real laptop
+- Updating the .deb package to a newer version on the real laptop
 
 The steps are in `docs/hardware-tests.md`.
 

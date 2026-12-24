@@ -104,6 +104,7 @@ class ScriptTest(ScriptCase):
         self.fake("python3", f'[ -d "{self.lib}" ]', self.python)
         result = self.run_script("uninstall.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hash -r", result.stdout)
         stop = self.calls.index("systemctl disable --now chargewarden.service")
         release = self.calls.index("python3 -B -m chargewarden.daemon --release")
         self.assertLess(stop, release)

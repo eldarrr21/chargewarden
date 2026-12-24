@@ -52,6 +52,12 @@ In a copy of this repository:
 
 Run `install.sh` again to update.
 
+### Switch from source to the package
+
+Run `sudo packaging/uninstall.sh`, then install the package. Your settings are kept.
+If the terminal then still looks for `/usr/local/bin/chargewarden`, run `hash -r` or
+open a new terminal.
+
 ## Commands
 
 Run them without `sudo`. Every user can see the status. Changing something needs a
