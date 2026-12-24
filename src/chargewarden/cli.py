@@ -29,7 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show the battery, limits and charging state")
     set_parser = commands.add_parser(
         "set",
-        help="set both limits, for example: set 75 80. Cancels a full charge",
+        help="set both limits, for example: set 75 80. Turns the limit on and "
+        "cancels a full charge",
         epilog=DRAIN_NOTE,
     )
     set_parser.add_argument(
@@ -40,11 +41,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help=f"stop charging at or above this percentage (at least min + {MIN_GAP})",
     )
+    commands.add_parser("on", help="turn the limit on, with the limits set before")
+    commands.add_parser(
+        "off", help="turn the limit off: charge to 100%% until it is turned on again"
+    )
     commands.add_parser("full", help="charge to 100%% once, then return to the limits")
     commands.add_parser(
         "reset",
         help=f"restore the default limits ({DEFAULT_MIN} and {DEFAULT_MAX}) "
-        "and cancel a full charge",
+        "and turn the limit on. Cancels a full charge",
     )
     return parser
 
@@ -54,7 +59,9 @@ def format_status(status: dict[str, Any]) -> str:
     lines = [
         f"Battery:   {level} ({status['battery_status'] or 'unknown'})",
         f"Charger:   {'connected' if status['on_ac'] else 'not connected'}",
-        f"Limits:    min {status['min']}%, max {status['max']}%",
+        f"Limit:     {'on' if status['enabled'] else 'off'}",
+        f"Limits:    min {status['min']}%, max {status['max']}%"
+        + ("" if status["enabled"] else " (used when turned on)"),
         f"Charging:  {_describe_charging(status)}",
     ]
     if status["config_error"]:
@@ -70,6 +77,8 @@ def _describe_charging(status: dict[str, Any]) -> str:
         return f"to 100% once{when}, then back to the limits"
     if not status["on_ac"]:
         return "running on battery"
+    if not status["enabled"]:
+        return "allowed, no limit"
     if status["charging"] == "stopped":
         return f"stopped, starts again at {status['min']}% or below"
     if status["charging"] == "allowed":
@@ -110,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
         status = control.request(args.command, **arguments)
         already_full = args.command == "full" and not status["full"]
         if args.command != "status":
+            # The service answers before the firmware call. The next answer comes
+            # after it and includes any error.
+            status = control.request("status")
             status = wait_until_settled(status)
     except control.ControlError as error:
         print(f"chargewarden: {error}", file=sys.stderr)

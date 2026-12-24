@@ -15,7 +15,8 @@ shutdown.
 | 7. Shutdown | **not tested** |
 | 8. Uninstall | passed, 2026-12-24 |
 | 9. The .deb package | passed, 2026-12-24: install, status, remove, reinstall |
-| 10. Update and GNOME menu | **not tested** |
+| 10. Update and GNOME menu | partly, 2026-12-24: the update from 0.1.0 kept the limits, and the menu works after logging out and in |
+| 11. Speed, on and off | **not tested** |
 
 The boxes below stay empty, so that the list can be used for other laptops.
 
@@ -136,3 +137,19 @@ Start with the package 0.1.0 installed, on GNOME 46.
 - [ ] `sudo systemctl stop chargewarden`: the tile says "Not running". Start it again:
       the limits are back
 - [ ] Lock and unlock the screen: the tile is still there and works
+
+## 11. Speed, on and off
+
+Log out and in after installing, so that GNOME uses the new menu. Keep the charger
+connected and follow the log.
+
+- [ ] Choose a preset: the check mark moves at once, also when you click several
+      presets quickly. The last one counts
+- [ ] The log shows `firmware call took`, less than a second after `set requested`
+      plus the time of the call itself. Write down a few of the times
+- [ ] Drag the slider and hold it for 10 seconds: it does not jump
+- [ ] Click the tile: it turns grey and says "Off". `chargewarden status` shows
+      `Limit:     off`, and the battery charges
+- [ ] Reboot: the tile still says "Off", and `chargewarden status` shows your limits
+- [ ] Click the tile again: the limits apply at once
+- [ ] `chargewarden off`, then `chargewarden on`: the tile follows within a few seconds

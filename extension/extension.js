@@ -21,7 +21,7 @@ import {translator} from './translations.js';
 const REFRESH_INTERVAL = 2; // seconds, only while Quick Settings is open
 const SLIDER_MIN = 50;
 const SLIDER_MAX = 95;
-const SLIDER_PAUSE = 800; // ms after the last step with the keyboard or wheel
+const SLIDER_PAUSE = 400; // ms after the last step with the keyboard or wheel
 const COLUMNS = 2;
 
 function wrappingLabel(params) {
@@ -44,7 +44,15 @@ class PresetItem extends PopupMenu.PopupMenuItem {
             text: value,
             y_align: Clutter.ActorAlign.CENTER,
         }));
-        this.setHighlighted(false);
+        this.setActive(false);
+        // After a click the row keeps the key focus. Without this it would also keep
+        // the hover color when the mouse has left, as if it was the active preset.
+        this.connect('notify::active', () => {
+            if (this.active)
+                this.remove_style_class_name('chargewarden-idle');
+            else
+                this.add_style_class_name('chargewarden-idle');
+        });
     }
 
     // Without the "activate" signal the menu stays open and shows the result.
@@ -52,13 +60,11 @@ class PresetItem extends PopupMenu.PopupMenuItem {
         this._onChosen();
     }
 
-    setHighlighted(highlighted) {
-        this.setOrnament(highlighted
+    // Only a check mark: a background would look like the mouse hover color.
+    setActive(active) {
+        this.isActive = active;
+        this.setOrnament(active
             ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
-        if (highlighted)
-            this.add_style_class_name('chargewarden-active');
-        else
-            this.remove_style_class_name('chargewarden-active');
     }
 });
 
@@ -68,10 +74,13 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         super._init({title: t('Battery limit'), gicon});
         this._t = t;
         this._cancellable = new Gio.Cancellable();
-        this._status = null;
+        this._reply = null; // the last answer with a status
+        this._problem = null; // error code, if there is no service to talk to
         this._notice = null; // result of the last change, until the menu closes
-        this._changing = false;
-        this._nextChange = null;
+        this._sending = null; // the change that the service is working on
+        this._waiting = []; // changes to send after that
+        this._changes = 0;
+        this._rendered = null;
         this._refreshing = false;
         this._refreshId = 0;
         this._sliderId = 0;
@@ -79,8 +88,8 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         this._updatingSlider = false;
 
         this._buildMenu(gicon);
-        // There is nothing to switch on or off, so the whole tile opens the menu.
-        this.connect('clicked', () => this.menu.open());
+        // The arrow opens the menu.
+        this.connect('clicked', () => this._onClicked());
         this.connect('destroy', () => this._onDestroy());
         this._refresh();
     }
@@ -159,49 +168,81 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
     }
 
     async _refresh() {
-        if (this._refreshing || this._changing)
+        if (this._refreshing || this._sending)
             return;
         this._refreshing = true;
+        const changes = this._changes;
         try {
             const reply = await Client.request({command: 'status'}, this._cancellable);
             // An answer from before a change would show the old limits.
-            if (!this._changing)
-                this._showStatus(reply);
+            if (changes === this._changes) {
+                this._reply = reply;
+                this._problem = null;
+            }
         } catch (error) {
-            await this._showProblem(error);
+            await this._noteProblem(error);
         } finally {
             this._refreshing = false;
         }
+        this._render();
     }
 
-    async _change(message) {
-        if (this._changing) {
-            this._nextChange = message; // only the latest choice counts
-            return;
-        }
-        this._changing = true;
+    /** Show the change at once, then send it. */
+    _change(message) {
+        this._changes++;
         this._notice = null;
-        try {
-            const reply = await Client.request(message, this._cancellable);
-            if (message.command === 'full' && !reply.status.full)
-                this._notice = this._t('The battery is already full.');
-            this._showStatus(reply);
-        } catch (error) {
-            if (['not-running', 'no-answer'].includes(error.code)) {
-                await this._showProblem(error);
-            } else if (error instanceof Client.ServiceError) {
-                this._notice = Messages.describeFailure(error.code, this._t);
-                this._showStatus(this._lastReply);
-            } else if (!Client.isCancelled(error)) {
-                logError(error, 'ChargeWarden');
+        this._waiting = Messages.queueChange(this._waiting, message);
+        this._render();
+        if (!this._sending)
+            this._sendChanges();
+    }
+
+    async _sendChanges() {
+        while (this._waiting.length && !this._cancellable.is_cancelled()) {
+            this._sending = this._waiting.shift();
+            let notice = null;
+            try {
+                const reply = await Client.request(this._sending, this._cancellable);
+                if (this._sending.command === 'full' && !reply.status.full)
+                    notice = this._t('The battery is already full.');
+                this._reply = reply;
+                this._problem = null;
+            } catch (error) {
+                if (error instanceof Client.ServiceError &&
+                    !['not-running', 'no-answer'].includes(error.code)) {
+                    notice = Messages.describeFailure(error.code, this._t);
+                    this.menu.open(); // the reason is shown there
+                } else {
+                    this._waiting = [];
+                    await this._noteProblem(error);
+                }
             }
-        } finally {
-            this._changing = false;
+            // Without the change, _render() shows what the service said.
+            this._sending = null;
+            this._notice = notice;
+            this._render();
         }
-        const next = this._nextChange;
-        this._nextChange = null;
-        if (next && !this._cancellable.is_cancelled())
-            this._change(next);
+    }
+
+    /** The status, including changes that the service has not confirmed yet. */
+    _status() {
+        return [this._sending, ...this._waiting].filter(message => message)
+            .reduce(Messages.predict, this._reply.status);
+    }
+
+    _onClicked() {
+        if (this._sliderId) { // the slider was used just before
+            this._cancelSliderPause();
+            this._sendSlider();
+        }
+        if (this._problem || !this._reply || !this._mayChange())
+            this.menu.open(); // it says why there is nothing to switch
+        else
+            this._change({command: this._status().enabled ? 'off' : 'on'});
+    }
+
+    _mayChange() {
+        return this._reply.may_change ?? true;
     }
 
     _choosePreset(id, max) {
@@ -216,52 +257,68 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
         this._change({command: 'set', min: max - Messages.MIN_GAP, max});
     }
 
-    _showStatus(reply) {
+    /** Bring the tile and the menu up to date. Does nothing if nothing changed. */
+    _render() {
         if (this._cancellable.is_cancelled()) // the tile is gone
             return;
-        this._lastReply = reply;
-        const {status} = reply;
-        const mayChange = reply.may_change ?? true;
-        this._status = status;
+        // A new text could move the slider away from the mouse. Letting go of the
+        // slider leads back here.
+        if (this._dragging || this._sliderId)
+            return;
+        if (!this._problem && !this._reply)
+            return;
+        const status = this._problem ? null : this._status();
+        const state = JSON.stringify(
+            [this._problem, status, this._notice, this._reply?.may_change]);
+        if (state === this._rendered)
+            return;
+        this._rendered = state;
+        if (this._problem)
+            this._renderProblem();
+        else
+            this._renderStatus(status, this._mayChange());
+    }
+
+    _renderStatus(status, mayChange) {
         const texts = Messages.describeStatus(status, mayChange, this._t);
         this.subtitle = texts.subtitle;
-        this.checked = !status.full && !status.error;
+        this.checked = status.enabled;
         this._message.text = this._notice ?? texts.message;
         this._notes.text = texts.notes;
+        this._notes.visible = texts.notes !== '';
         this._controls.actor.visible = true;
 
         const active = Messages.activePreset(status);
         for (const [id, item] of this._presets) {
-            item.setHighlighted(id === active);
+            item.setActive(id === active);
             item.setSensitive(mayChange);
         }
         this._sliderItem.reactive = mayChange;
         this._slider.reactive = mayChange;
         this._slider.can_focus = mayChange;
         this._slider.opacity = mayChange ? 255 : 128;
-        // Never move the slider while someone is using it.
-        if (!this._dragging && !this._sliderId) {
-            this._updatingSlider = true;
-            this._slider.value = (status.max - SLIDER_MIN) / (SLIDER_MAX - SLIDER_MIN);
-            this._updatingSlider = false;
-            this._sliderValue.text = this._t('{max}%', {max: status.max});
-        }
+        this._updatingSlider = true;
+        this._slider.value = (status.max - SLIDER_MIN) / (SLIDER_MAX - SLIDER_MIN);
+        this._updatingSlider = false;
+        this._sliderValue.text = this._t('{max}%', {max: status.max});
     }
 
-    async _showProblem(error) {
+    _renderProblem() {
+        const texts = Messages.describeProblem(this._problem, this._t);
+        this.subtitle = texts.subtitle;
+        this.checked = false;
+        this._message.text = texts.message;
+        this._controls.actor.visible = false;
+    }
+
+    async _noteProblem(error) {
         try {
             if (!(error instanceof Client.ServiceError))
                 throw error;
             let {code} = error;
             if (code === 'not-running' && await Client.isUnsupported(this._cancellable))
                 code = 'unsupported';
-            if (this._cancellable.is_cancelled())
-                return;
-            const texts = Messages.describeProblem(code, this._t);
-            this.subtitle = texts.subtitle;
-            this.checked = false;
-            this._message.text = texts.message;
-            this._controls.actor.visible = false;
+            this._problem = code;
         } catch (failure) {
             if (!Client.isCancelled(failure))
                 logError(failure, 'ChargeWarden');
@@ -288,9 +345,13 @@ class LimitToggle extends QuickSettings.QuickMenuToggle {
     }
 
     _sendSlider() {
+        this._rendered = null; // the slider is no longer where _render() put it
         const max = this._sliderMax();
-        if (max !== this._status?.max)
+        const status = this._status();
+        if (max !== status.max || !status.enabled)
             this._setMax(max);
+        else
+            this._render();
     }
 
     _cancelSliderPause() {

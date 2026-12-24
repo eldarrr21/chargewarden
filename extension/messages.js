@@ -32,8 +32,44 @@ const FAILED_CHANGES = {
     'save-failed': 'The new limit could not be saved. The old one still applies.',
 };
 
+/**
+ * The status that the service will have after a change. The menu shows it until the
+ * service has answered. The same rules as in daemon.py: test_extension.py compares them.
+ */
+export function predict(status, message) {
+    const {command} = message;
+    const next = {
+        ...status,
+        enabled: command !== 'off',
+        full: command === 'full' && status.level !== 100,
+    };
+    if (command === 'set')
+        Object.assign(next, {min: message.min, max: message.max});
+    const {level, on_ac, min, max} = next;
+    const changed = min !== status.min || max !== status.max;
+    if (!next.enabled || next.full || level === null || (on_ac && level <= min))
+        next.charging = 'allowed';
+    else if (on_ac && level >= max)
+        next.charging = 'stopped';
+    else if (changed && level < max)
+        next.charging = 'allowed';
+    return next;
+}
+
+/**
+ * Add a change to those that are not sent yet. Only the latest choice counts, but
+ * limits chosen before switching on or off are still sent, so that they are saved.
+ */
+export function queueChange(waiting, message) {
+    const kept = message.command === 'set'
+        ? [] : waiting.filter(({command}) => command === 'set');
+    return [...kept, message];
+}
+
 /** The preset that matches the current limits, or null. */
 export function activePreset(status) {
+    if (!status.enabled)
+        return null;
     if (status.full)
         return 'full';
     const preset = PRESETS.find(({id, max}) => id !== 'full' &&
@@ -55,17 +91,24 @@ export function describeProblem(code, t) {
 /** Texts for the tile and the menu. `mayChange` is false for a normal user. */
 export function describeStatus(status, mayChange, t) {
     const {min, max} = status;
-    const notes = [t('Starts charging again at {min}%', {min})];
-    if (!status.on_ac) {
+    const notes = [];
+    if (status.enabled)
+        notes.push(t('Starts charging again at {min}%', {min}));
+    if (status.enabled && !status.on_ac) {
         notes.push(t('The limit only affects charging. Without the charger, the ' +
             'battery drains as usual.'));
     }
     if (!mayChange)
         notes.push(describeFailure('not-admin', t));
+    let subtitle = t('Stops at {max}%', {max});
+    if (!status.enabled)
+        subtitle = t('Off');
+    else if (status.error)
+        subtitle = t('Problem');
+    else if (status.full)
+        subtitle = t('Charging to 100% once');
     return {
-        subtitle: status.full
-            ? t('Charging to 100% once')
-            : t('Stops at {max}%', {max}),
+        subtitle,
         message: [describeState(status, t), ...describeErrors(status, t)].join('\n\n'),
         notes: notes.join('\n'),
     };
@@ -73,6 +116,10 @@ export function describeStatus(status, mayChange, t) {
 
 function describeState(status, t) {
     const {level, min, max} = status;
+    if (!status.enabled) {
+        return t('The limit is off. Your battery charges to 100% as usual. When you ' +
+            'turn it on, charging stops at {max}%.', {max});
+    }
     if (level === null)
         return t('The battery level can’t be read, so charging is not limited.');
     if (status.full) {

@@ -10,6 +10,7 @@ import logging
 import os
 import signal
 import tempfile
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -21,16 +22,28 @@ from fakes import FakeBackend, FakePower
 
 
 class FakeLaptop(FakePower):
-    """A battery whose status follows the mode of the fake hardware."""
+    """A battery whose status follows the mode of the fake hardware.
 
-    def __init__(self, backend: FakeBackend, level: int, on_ac: bool) -> None:
+    `slow` uses the delays measured on board 8BA5 on 2026-12-24.
+    """
+
+    def __init__(
+        self, backend: FakeBackend, level: int, on_ac: bool, slow: bool = False
+    ) -> None:
         super().__init__(level, on_ac)
-        self._backend = backend
+        self._read_delay = 0.05 if slow else 0.0
+        self._status_delay = 4.0 if slow else 0.0
+        self._changes = [(0.0, backend.mode)]
+        backend.delay = 1.0 if slow else 0.0
+        backend.on_apply = lambda: self._changes.append(
+            (time.monotonic() + self._status_delay, backend.mode))
 
     def read(self) -> PowerReading:
+        time.sleep(self._read_delay)
+        mode = [mode for due, mode in self._changes if due <= time.monotonic()][-1]
         if not self.on_ac:
             status = "Discharging"
-        elif self._backend.mode is ChargeMode.STOPPED:
+        elif mode is ChargeMode.STOPPED:
             status = "Not charging"
         else:
             status = "Full" if self.level == 100 else "Charging"
@@ -44,6 +57,9 @@ def main() -> None:
     parser.add_argument("--max", type=int, default=80)
     parser.add_argument("--on-battery", action="store_true")
     parser.add_argument("--not-admin", action="store_true")
+    parser.add_argument("--off", action="store_true")
+    parser.add_argument("--full-disk", action="store_true", help="refuse every change")
+    parser.add_argument("--slow", action="store_true", help="as slow as real hardware")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -55,9 +71,13 @@ def main() -> None:
         mock.patch.object(control, "is_admin", return_value=not args.not_admin),
     ):
         config_path = Path(tmp) / "config.toml"
-        config.save(Limits(args.max - 5, args.max), config_path)
+        config.save(
+            config.Settings(Limits(args.max - 5, args.max), not args.off), config_path
+        )
+        if args.full_disk:
+            config.save = mock.Mock(side_effect=OSError("disk full"))
         backend = FakeBackend()
-        laptop = FakeLaptop(backend, args.level, not args.on_battery)
+        laptop = FakeLaptop(backend, args.level, not args.on_battery, args.slow)
         daemon = Daemon(backend, laptop, config_path)
         with control.listen(args.socket) as listener:
             daemon.run(stop_fd, listener)

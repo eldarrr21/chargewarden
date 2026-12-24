@@ -16,11 +16,15 @@ const GERMAN = {
     // Subtitle of the tile
     'Stops at {max}%': 'Stoppt bei {max} %',
     'Charging to 100% once': 'Lädt einmal auf 100 %',
+    'Off': 'Aus',
+    'Problem': 'Problem',
     'Not running': 'Läuft nicht',
     'Not available': 'Nicht verfügbar',
     'No answer': 'Keine Antwort',
 
     // State
+    'The limit is off. Your battery charges to 100% as usual. When you turn it on, charging stops at {max}%.':
+        'Die Grenze ist aus. Ihr Akku lädt wie gewohnt auf 100 %. Wenn Sie sie einschalten, stoppt das Laden bei {max} %.',
     'Your battery is protected. Charging is paused at {level}%.':
         'Ihr Akku ist geschützt. Das Laden ist bei {level} % pausiert.',
     'Charging is paused. Your battery is at {level}%, above your limit of {max}%. It only goes down when you use the laptop without the charger.':

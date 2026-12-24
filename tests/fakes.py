@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -87,6 +88,7 @@ class FakeBackend(Backend):
         self.reads = 0
         self.stubborn = False  # accepts a mode but does not use it
         self.on_apply: Callable[[], None] = lambda: None
+        self.delay = 0.0  # seconds that apply() takes
 
     def is_supported(self) -> bool:
         return True
@@ -101,6 +103,7 @@ class FakeBackend(Backend):
         if self.broken:
             raise BackendError("broken")
         self.applied.append(mode)
+        time.sleep(self.delay)
         if not self.stubborn:
             self.mode = mode
         self.on_apply()

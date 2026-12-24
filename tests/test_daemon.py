@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from chargewarden import control, daemon
+from chargewarden import config, control, daemon
 from chargewarden.daemon import Daemon
 from chargewarden.policy import ChargeMode, Limits
 from fakes import FakeBackend, FakeCallFile, FakeEvents, FakePower
@@ -40,6 +40,14 @@ class DaemonTestCase(unittest.TestCase):
         self.backend.applied.clear()
         self.daemon.check()
         return self.backend.applied
+
+
+    def change(self, method, *args):
+        """Change something like a client does: decide first, then use the hardware."""
+        writes = len(self.backend.applied)
+        getattr(self.daemon, method)(*args)
+        self.assertEqual(len(self.backend.applied), writes)
+        self.daemon.check()
 
 
 class CheckTest(DaemonTestCase):
@@ -79,7 +87,8 @@ class CheckTest(DaemonTestCase):
             self.backend.mode = ALLOWED
             self.check(79)
         self.assertEqual(
-            [record.getMessage() for record in logs.records],
+            [text for record in logs.records
+             if "took" not in (text := record.getMessage())],
             [
                 "charger disconnected",
                 "charger connected",
@@ -100,7 +109,7 @@ class CheckTest(DaemonTestCase):
         with self.assertLogs(level="INFO") as logs:
             self.assertEqual(self.check(80), [STOPPED])
         self.assertIn("woke up from sleep", logs.output[0])
-        self.assertIn("(woke up, firmware reported: stopped)", logs.output[1])
+        self.assertIn("(woke up, firmware reported: stopped)", logs.output[-1])
         self.assertEqual(self.check(80), [])
 
     def test_waking_up_on_battery_writes_nothing(self):
@@ -141,11 +150,11 @@ class ChangeLimitsTest(DaemonTestCase):
         self.backend.applied.clear()
 
     def test_below_the_new_max_charges_right_away(self):
-        self.daemon.set_limits(Limits(75, 90))
+        self.change("set_limits", Limits(75, 90))
         self.assertEqual(self.backend.applied, [ALLOWED])
 
     def test_keep_still_applies_afterwards(self):
-        self.daemon.set_limits(Limits(75, 90))
+        self.change("set_limits", Limits(75, 90))
         self.assertEqual(self.check(89), [])
         self.assertEqual(self.check(90), [STOPPED])
         self.assertEqual(self.check(80), [])
@@ -154,31 +163,80 @@ class ChangeLimitsTest(DaemonTestCase):
     def test_at_or_above_the_new_max_stays_stopped(self):
         for limits in (Limits(70, 80), Limits(60, 70)):
             with self.subTest(limits=limits):
-                self.daemon.set_limits(limits)
+                self.change("set_limits", limits)
                 self.assertIs(self.backend.mode, STOPPED)
                 self.assertEqual(self.backend.applied, [])
 
     def test_same_limits_change_nothing(self):
         self.check(78)
-        self.daemon.set_limits(Limits(75, 80))
+        self.change("set_limits", Limits(75, 80))
         self.assertEqual(self.backend.applied, [])
 
     def test_on_battery_it_takes_effect_when_the_charger_is_connected(self):
         self.check(79, on_ac=False)
-        self.daemon.set_limits(Limits(75, 90))
+        self.change("set_limits", Limits(75, 90))
         self.assertEqual(self.backend.applied, [])
         self.assertEqual(self.check(79, on_ac=True), [ALLOWED])
 
     def test_on_battery_above_the_new_max_keeps_the_earlier_stop(self):
         self.check(79, on_ac=False)
-        self.daemon.set_limits(Limits(60, 70))
+        self.change("set_limits", Limits(60, 70))
         self.assertEqual(self.check(65, on_ac=True), [STOPPED])
 
     def test_reset_follows_the_same_rule(self):
-        self.daemon.set_limits(Limits(50, 60))
+        self.change("set_limits", Limits(50, 60))
         self.check(78)
-        self.daemon.reset()
+        self.change("reset")
         self.assertIs(self.backend.mode, ALLOWED)
+
+
+class OnOffTest(DaemonTestCase):
+    def test_off_charges_to_100_and_on_applies_the_limits_at_once(self):
+        self.check(90)
+        self.change("set_enabled", False)
+        self.assertIs(self.backend.mode, ALLOWED)
+        for level in (95, 100, 80, 70):
+            self.assertEqual(self.check(level), [])
+        self.assertEqual(self.daemon.limits, Limits())
+        self.power.level = 90
+        self.change("set_enabled", True)
+        self.assertIs(self.backend.mode, STOPPED)
+
+    def test_off_corrects_a_stop_from_the_firmware(self):
+        self.change("set_enabled", False)
+        self.backend.mode = STOPPED
+        self.assertEqual(self.check(90), [ALLOWED])
+
+    def test_off_on_battery_takes_effect_when_the_charger_is_connected(self):
+        self.check(90)
+        self.check(90, on_ac=False)
+        self.change("set_enabled", False)
+        self.assertEqual(self.check(90, on_ac=True), [ALLOWED])
+
+    def test_off_is_remembered_after_a_restart(self):
+        self.change("set_limits", Limits(55, 60))
+        self.change("set_enabled", False)
+        self.backend.mode = STOPPED
+        self.daemon = Daemon(self.backend, self.power, self.config_path)
+        self.assertFalse(self.daemon.enabled)
+        self.assertEqual(self.daemon.limits, Limits(55, 60))
+        self.assertEqual(self.check(90), [ALLOWED])
+
+    def test_changes_that_turn_it_on(self):
+        for change in (("set_limits", Limits()), ("start_full",), ("reset",)):
+            with self.subTest(change[0]):
+                self.change("set_enabled", False)
+                self.change(*change)
+                self.assertTrue(self.daemon.enabled)
+                self.assertTrue(config.load(self.config_path).enabled)
+
+    def test_on_and_off_cancel_a_full_charge(self):
+        self.power.level = 90
+        for enabled in (True, False):
+            self.change("start_full")
+            self.change("set_enabled", enabled)
+            self.assertFalse(self.daemon.full)
+            self.assertIs(self.backend.mode, STOPPED if enabled else ALLOWED)
 
 
 class FullTest(DaemonTestCase):
@@ -361,8 +419,8 @@ class EventLoopTest(DaemonTestCase):
 class LoadLimitsTest(DaemonTestCase):
     def test_broken_config_falls_back_to_defaults(self):
         self.config_path.write_text("min = 200")
-        limits, error = daemon.load_limits(self.config_path)
-        self.assertEqual(limits, Limits())
+        settings, error = daemon.load_settings(self.config_path)
+        self.assertEqual(settings, config.Settings(Limits(), True))
         self.assertIn("200", error)
 
 

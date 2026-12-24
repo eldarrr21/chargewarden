@@ -37,6 +37,7 @@ export default class Driver extends Extension {
         const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         const now = () => GLib.get_monotonic_time();
         let tile;
+        let released = null;
 
         const find = () => {
             const error = Main.extensionManager.lookup(uuid)?.error;
@@ -45,7 +46,7 @@ export default class Driver extends Extension {
             tile = Main.extensionManager.lookup(uuid).stateObj
                 ._indicator.quickSettingsItems[0];
         };
-        const click = async (actor, fraction = 0.5, endFraction = null) => {
+        const click = async (actor, fraction = 0.5, endFraction = null, hold = null) => {
             const [x, y] = actor.get_transformed_position();
             const [width, height] = actor.get_transformed_size();
             pointer.notify_absolute_motion(now(), x + width * fraction, y + height / 2);
@@ -59,15 +60,71 @@ export default class Driver extends Extension {
                     await sleep(100);
                 }
             }
+            await hold?.();
+            released = now();
             pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        };
+        // Milliseconds from the release of the button until the change is on the screen.
+        const timeUntil = async (act, condition) => {
+            released = null;
+            let shown = null;
+            const id = global.stage.connect('after-paint', () => {
+                if (released && !shown && condition())
+                    shown = now();
+            });
+            await act();
+            for (let i = 0; i < 1000 && !shown; i++) {
+                await sleep(10);
+                global.stage.queue_redraw();
+            }
+            global.stage.disconnect(id);
+            return shown ? (shown - released) / 1000 : null;
         };
 
         find();
+        let renders = 0;
+        const render = tile._renderStatus;
+        tile._renderStatus = (...values) => {
+            renders++;
+            render.apply(tile, values);
+        };
         for (const [step, ...args] of JSON.parse(GLib.getenv('DRIVER_STEPS'))) {
-            if (step === 'open') {
+            let ms, held;
+            if (step === 'time') { // subtitle to wait for, then a preset or a drag
+                const [subtitle, id, ...range] = args;
+                ms = await timeUntil(
+                    () => id === 'tile' ? click(tile, 0.3)
+                        : id === 'slider' ? click(tile._slider, ...range)
+                        : click(tile._presets.get(id)),
+                    () => tile.subtitle === subtitle);
+            } else if (step === 'time-message') { // nothing is clicked
+                released = null;
+                const start = now();
+                while (!tile._message.text.startsWith(args[0]) && now() - start < 2e7)
+                    await sleep(10);
+                ms = (now() - start) / 1000;
+            } else if (step === 'panel') { // only Quick Settings
+                tile.menu.close(false);
+                menu.open(false);
+            } else if (step === 'open') {
                 menu.open(false);
                 await sleep(700);
-                await click(tile); // a real click on the tile
+                await click(tile._menuButton); // a real click on the arrow
+            } else if (step === 'tile') {
+                await click(tile, 0.3);
+            } else if (step === 'hold') { // press and move, but do not release for a while
+                const {value} = tile._slider;
+                const [y] = tile._slider.get_transformed_position().slice(1);
+                await click(tile._slider, ...args.slice(0, 2), async () => {
+                    const [before, height] = [tile._slider.value, tile.menu.box.height];
+                    await sleep(args[2]);
+                    held = {
+                        moved: before !== value,
+                        steady: before === tile._slider.value &&
+                            height === tile.menu.box.height &&
+                            y === tile._slider.get_transformed_position()[1],
+                    };
+                });
             } else if (step === 'preset') {
                 await click(tile._presets.get(args[0]));
             } else if (step === 'drag') {
@@ -93,6 +150,9 @@ export default class Driver extends Extension {
             await sleep(700);
             results.push({
                 step: [step, ...args].join(' '),
+                ms,
+                held,
+                renders,
                 menuOpen: tile.menu.isOpen,
                 subtitle: tile.subtitle,
                 checked: tile.checked,
@@ -101,7 +161,10 @@ export default class Driver extends Extension {
                 notes: tile._notes.text,
                 slider: tile._sliderValue.text,
                 active: [...tile._presets].filter(([, item]) =>
-                    item.has_style_class_name('chargewarden-active')).map(([id]) => id),
+                    item.isActive).map(([id]) => id),
+                colored: [...tile._presets].filter(([, item]) =>
+                    item.get_theme_node().get_background_color().alpha > 0)
+                    .map(([id]) => id),
                 sensitive: tile._slider.reactive,
                 ellipsized: [tile._message, tile._notes].some(label =>
                     label.clutter_text.get_layout().is_ellipsized()),

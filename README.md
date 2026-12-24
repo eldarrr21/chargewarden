@@ -73,7 +73,7 @@ your version, run `gnome-shell --version`.
 
 To turn it on after installing the package:
 
-1. Log out and log in again, so that GNOME finds the extension.
+1. **Log out and back in**, so that GNOME finds the extension.
 2. Run this in a terminal, without `sudo`:
 
        gnome-extensions enable chargewarden@eldarrr21.github.io
@@ -84,7 +84,12 @@ To turn it on after installing the package:
 Each user of the laptop does this once. After an update of the package, log out and
 in again to get the new version of the menu.
 
-Click the tile to open its menu:
+Click the tile to turn the limit on or off. Off means normal charging to 100%: the tile
+is grey and says "Off". Your limit is remembered, and off stays off after a restart
+until you turn it on again.
+
+Click the arrow on the tile to open its menu. A check mark shows the active choice.
+Choosing a limit also turns it on:
 
 - **Longest battery life** stops at 60%, **Everyday** at 80%.
 - **Charge fully once** charges to 100%, then the previous limit applies again.
@@ -92,12 +97,20 @@ Click the tile to open its menu:
 - The slider sets any limit from 50% to 95%. The menu always sets min to 5 below max.
   Use `chargewarden set` for other combinations.
 
+The menu shows your choice at once. The battery itself follows a few seconds later.
+
 If the battery is above the limit you choose, charging is paused. The battery only goes
 down when you use the laptop without the charger:
 
 | English | German |
 |---|---|
 | ![Menu in English: the battery is at 87%, above the limit of 60%](docs/images/above-limit-en.png) | ![The same menu in German](docs/images/above-limit-de.png) |
+
+With the limit turned off:
+
+| English | German |
+|---|---|
+| ![Menu in English: the limit is off, the tile is grey](docs/images/off-en.png) | ![The same menu in German](docs/images/off-de.png) |
 
 Changing the limit needs a user in the `sudo` group, as with the commands.
 
@@ -109,15 +122,21 @@ user in the `sudo` group.
 | Command | What it does |
 |---|---|
 | `chargewarden status` | Show the battery, the limits and the charging state |
-| `chargewarden set 75 80` | Set min and max, and cancel a full charge |
+| `chargewarden off` | Turn the limit off: charge to 100%, also after a restart |
+| `chargewarden on` | Turn the limit on again, with the limits set before |
+| `chargewarden set 75 80` | Set min and max |
 | `chargewarden full` | Charge to 100% once, then return to the limits |
-| `chargewarden reset` | Go back to 75 and 80, and cancel a full charge |
+| `chargewarden reset` | Go back to 75 and 80 |
+
+`set`, `full` and `reset` also turn the limit on. `on`, `off`, `set` and `reset` cancel a
+full charge.
 
 Example:
 
     $ chargewarden status
     Battery:   80% (Not charging)
     Charger:   connected
+    Limit:     on
     Limits:    min 75%, max 80%
     Charging:  stopped, starts again at 75% or below
 

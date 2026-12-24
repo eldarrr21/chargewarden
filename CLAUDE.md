@@ -34,6 +34,8 @@ MODE when reading:
 - `0x01`: charging allowed and charging (seen on 8BA5)
 - `0x04`: charging stopped (seen on 8BA5)
 - `0x00`: charging allowed (from other projects)
+- `0x03`: meaning unknown. Seen on 8BA5 about 4 seconds after charging was allowed, and
+  after a start
 - `0x02`: usually running on battery (from another project)
 - Anything else: unknown. Do not act on it, log it.
 
@@ -86,6 +88,28 @@ Actions pass.
 After switching from `install.sh` to the .deb in the same terminal, bash still looked
 for `/usr/local/bin/chargewarden`. `hash -r` or a new terminal fixes that.
 
+### Update, GNOME menu and speed on real hardware, board 8BA5, 2026-12-24
+
+Passed, reported by the user: the update of the .deb from 0.1.0 to a first 0.2.0 build
+kept the limits, and the menu works after logging out and in. That build had no on/off
+switch and answered only after the firmware call.
+
+| Step | Time on 8BA5 |
+|---|---|
+| Request over the socket | below 1 ms |
+| Reading `ACAD/online` | about 50 ms, every time |
+| Reading `BAT0` | below 1 ms |
+| Reading the mode (GBCO) | about 3 ms |
+| Writing the mode (SBCO) | 0.4 to 1.0 s |
+| Battery event after charging was allowed | about 4 s after the write |
+
+Not possible to speed up: the write and the battery event. So the service answers before
+the write, and the menu does not wait for the answer.
+
+With fake hardware as slow as this, from a click to the screen: 1.2 s before, below 20 ms
+now. The service starts the write about 0.16 s after a request. If another write is
+running, it has to wait for that first: up to about 1.2 s.
+
 ### Not tested yet on 8BA5
 
 The sleep and shutdown tests are skipped for now. Do not claim that they work.
@@ -93,9 +117,8 @@ The sleep and shutdown tests are skipped for now. Do not claim that they work.
 - Does the stop mode survive sleep? (After a reboot or shutdown it does not matter:
   stopping the service allows charging.)
 - Does the laptop charge past max while asleep or shut down?
-- Updating the .deb package to a newer version on the real laptop
-- The GNOME extension with the real service. With fake hardware in a separate GNOME
-  Shell 46 it passed on 2026-12-24.
+- The faster menu and turning the limit on and off, also after a reboot. With fake
+  hardware in a separate GNOME Shell 46 it passed on 2026-12-24.
 
 The steps are in `docs/hardware-tests.md`.
 
@@ -128,7 +151,7 @@ src/chargewarden/power.py             battery level and charger state
 src/chargewarden/uevents.py           battery and charger events from the kernel
 src/chargewarden/control.py           socket between the service and its clients
 src/chargewarden/daemon.py            main loop
-src/chargewarden/cli.py               status, set, full, reset
+src/chargewarden/cli.py               status, on, off, set, full, reset
 extension/                            GNOME Shell extension, only in the .deb
 packaging/                            systemd units, install and uninstall
 packaging/build-deb.sh, packaging/deb/  .deb package, built with dpkg-deb only
@@ -159,6 +182,10 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
   away, even between min and max. On battery this takes effect when the charger is
   connected. Setting the same limits again changes nothing.
 - On battery: no action needed.
+- Off (`enabled = false` in the config): always ALLOW, the limits are only remembered.
+  It stays off after a reboot. `set`, `full` and `reset` turn the limit on.
+- A change is saved and decided first, then the client gets its answer, then `check()`
+  makes the firmware call. Errors of that call are in the next status.
 - Check every 20 to 30 seconds, and on every battery or charger event from the
   kernel (netlink uevents, only messages sent by the kernel). The regular check is
   the fallback and must work without events.
@@ -171,11 +198,11 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
   mode is unclear or unreadable, write a new wanted mode once.
 - At most 10 repeated writes of the same mode between two regular checks, in case
   the firmware does not keep it.
-- After `set`, `full` and `reset` the CLI waits up to 5 seconds for the battery
-  status to match.
+- After a change the CLI asks for the status again, which comes after the firmware
+  call, and waits up to 5 seconds for the battery status to match.
 - Before sleep: decide after the sleep test. Option: stop charging before sleep.
-- `full` allows one charge to 100 percent, then returns to the limits. `set` and
-  `reset` cancel it.
+- `full` allows one charge to 100 percent, then returns to the limits. `on`, `off`,
+  `set` and `reset` cancel it.
 - Warn if TLP or GNOME's own charge limit is active, once the sysfs backend exists.
 
 ## GNOME extension
@@ -184,6 +211,13 @@ a later GUI. Config in `/etc/chargewarden/config.toml`.
   and GNOME's own battery button stays as it is.
 - Only talks to the control socket, asynchronously. The one exception: it reads the exit
   code of the service from systemd, to recognise an unsupported laptop.
+- Clicking the tile turns the limit on or off, the arrow opens the menu. If there is
+  nothing to switch, or the service refuses, the menu opens and says why.
+- The menu shows a change at once: `predict()` in `messages.js` follows the rules of
+  `daemon.py`, and a test compares both. A refused change goes back to the old value.
+- While the slider is used, nothing in the menu is updated. A refresh without news does
+  not touch it either.
+- The active preset has only a check mark, no background: that looks like the hover color.
 - Min is always max minus 5. The slider sends on release, or after a short pause with
   the keyboard or wheel. It asks for the status only while Quick Settings is open.
 - Texts are in `translations.js` (English and German), not gettext, so that the .deb

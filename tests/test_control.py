@@ -3,6 +3,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +53,12 @@ class ControlTestCase(unittest.TestCase):
     def request(self, command, **arguments):
         return control.request(command, self.path, **arguments)
 
+    def change(self, command, **arguments):
+        """Return the answer once the firmware call that follows it is finished."""
+        status = self.request(command, **arguments)
+        self.request("status")
+        return status
+
     def send_raw(self, data):
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
             sock.settimeout(5)
@@ -69,10 +76,11 @@ class AdminTest(ControlTestCase):
         )
 
     def test_set_saves_and_acts_at_once(self):
-        status = self.request("set", min=60, max=70)
+        status = self.change("set", min=60, max=70)
+        self.assertEqual(status["charging"], "stopped")
         self.assertEqual((status["min"], status["max"]), (60, 70))
         self.assertIs(self.backend.mode, ChargeMode.STOPPED)
-        self.assertEqual(config.load(self.config_path), Limits(60, 70))
+        self.assertEqual(config.load(self.config_path).limits, Limits(60, 70))
 
     def test_invalid_limits_change_nothing(self):
         for arguments in ({"min": 78, "max": 80}, {"min": "60", "max": 80}, {}):
@@ -84,30 +92,60 @@ class AdminTest(ControlTestCase):
     def test_failed_save_changes_nothing(self):
         self.request("full")
         with mock.patch.object(config, "save", side_effect=OSError("disk full")):
-            for command, arguments in (("set", {"min": 50, "max": 60}), ("reset", {})):
+            for command, arguments in (
+                ("set", {"min": 50, "max": 60}), ("reset", {}), ("off", {}),
+            ):
                 with self.assertRaisesRegex(control.ControlError, "disk full"):
                     self.request(command, **arguments)
         self.assertEqual(self.daemon.limits, Limits())
         self.assertTrue(self.daemon.full)
+        self.assertTrue(self.daemon.enabled)
 
     def test_full_and_reset(self):
-        self.request("set", min=50, max=60)
+        self.change("set", min=50, max=60)
         self.assertIs(self.backend.mode, ChargeMode.STOPPED)
-        self.assertTrue(self.request("full")["full"])
+        self.assertTrue(self.change("full")["full"])
         self.assertIs(self.backend.mode, ChargeMode.ALLOWED)
         status = self.request("reset")
         self.assertEqual(
             (status["full"], status["min"], status["max"]), (False, 75, 80)
         )
-        self.assertEqual(config.load(self.config_path), Limits())
+        self.assertEqual(config.load(self.config_path), config.Settings())
 
     def test_set_cancels_a_full_charge(self):
         self.power.level = 88
         for limits in ({"min": 75, "max": 80}, {"min": 55, "max": 60}):
-            self.request("full")
+            self.change("full")
             self.assertIs(self.backend.mode, ChargeMode.ALLOWED)
-            self.assertFalse(self.request("set", **limits)["full"])
+            self.assertFalse(self.change("set", **limits)["full"])
             self.assertIs(self.backend.mode, ChargeMode.STOPPED)
+
+    def test_on_and_off(self):
+        self.power.level = 90
+        status = self.change("off")
+        self.assertEqual((status["enabled"], status["charging"]), (False, "allowed"))
+        self.assertIs(self.backend.mode, ChargeMode.ALLOWED)
+        self.assertFalse(config.load(self.config_path).enabled)
+        status = self.change("on")
+        self.assertEqual((status["enabled"], status["charging"]), (True, "stopped"))
+        self.assertIs(self.backend.mode, ChargeMode.STOPPED)
+
+    def test_answers_before_the_slow_firmware_call(self):
+        self.backend.delay = 0.5
+        start = time.monotonic()
+        status = self.request("set", min=50, max=60)
+        self.assertLess(time.monotonic() - start, 0.3)
+        self.assertEqual(status["charging"], "stopped")
+        self.request("status")  # waits for the firmware call
+        self.assertGreaterEqual(time.monotonic() - start, 0.5)
+        self.assertEqual(self.backend.applied, [ChargeMode.STOPPED])
+
+    def test_firmware_is_used_even_if_the_client_leaves(self):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+            sock.connect(str(self.path))
+            sock.send(b'{"command": "set", "min": 50, "max": 60}')
+        self.request("status")
+        self.assertIs(self.backend.mode, ChargeMode.STOPPED)
 
     def test_replies_for_clients_that_translate(self):
         self.assertIs(self.send_raw(b'{"command": "status"}')["may_change"], True)
@@ -140,7 +178,8 @@ class OtherUserTest(ControlTestCase):
         self.assertIs(self.send_raw(b'{"command": "status"}')["may_change"], False)
         self.assertEqual(self.send_raw(b'{"command": "full"}')["code"], "not-admin")
         for command, arguments in (
-            ("set", {"min": 50, "max": 60}), ("full", {}), ("reset", {}),
+            ("set", {"min": 50, "max": 60}), ("on", {}), ("off", {}), ("full", {}),
+            ("reset", {}),
         ):
             with self.subTest(command):
                 with self.assertRaisesRegex(control.ControlError, "sudo"):

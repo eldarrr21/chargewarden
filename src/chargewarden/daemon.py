@@ -23,7 +23,7 @@ from chargewarden.policy import (
     full_charge_done,
     resolve,
 )
-from chargewarden.power import PowerSupply
+from chargewarden.power import PowerReading, PowerSupply
 from chargewarden.uevents import PowerEvents
 
 log = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ class Daemon:
         config_path: Path,
         suspended: Callable[[], float] = suspended_seconds,
     ) -> None:
-        self.limits, self.config_error = load_limits(config_path)
+        self.settings, self.config_error = load_settings(config_path)
         self.full = False  # one-time charge to 100 percent requested
         self._config_path = config_path
         self._backend = backend
@@ -60,8 +60,17 @@ class Daemon:
         self._follow_ups: list[float] = []  # times of extra checks
         self._repeats = 0
         self._wanted: ChargeMode | None = None  # remembered for KEEP
+        self._checked: ChargeMode | None = None  # wanted at the last check
         self._applied: ChargeMode | None = None  # None: must be applied (again)
         self._last_error: str | None = None
+
+    @property
+    def limits(self) -> Limits:
+        return self.settings.limits
+
+    @property
+    def enabled(self) -> bool:
+        return self.settings.enabled
 
     def status(self) -> dict[str, Any]:
         """The current state for clients. Makes no firmware call."""
@@ -72,40 +81,84 @@ class Daemon:
             "battery_status": reading.status,
             "min": self.limits.min,
             "max": self.limits.max,
+            "enabled": self.enabled,
             "full": self.full,
             "charging": self._wanted.value if self._wanted else None,
             "error": self._last_error,
             "config_error": self.config_error,
         }
 
-    def set_limits(self, limits: Limits) -> None:
-        """Save and use new limits, and cancel a full charge.
+    # The methods below only save and decide, so that clients get a quick answer. The
+    # caller must run check() afterwards, which makes the slow firmware calls.
+    # If saving fails, nothing changes.
 
-        If saving fails, nothing changes.
+    def set_limits(self, limits: Limits) -> None:
+        """Use new limits, turn the limit on and cancel a full charge.
 
         Below the new max, changed limits allow charging right away instead of
         keeping an earlier stop until the level drops to min.
         """
-        config.save(limits, self._config_path)
-        if self.full:
-            log.info("full charge cancelled")
-            self.full = False
-        if limits != self.limits:
+        changed = limits != self.limits
+        self._save(config.Settings(limits))
+        self._cancel_full()
+        if changed:
             log.info("limits changed to %d to %d", limits.min, limits.max)
-            level = self._power.read().level
-            if level is not None and level < limits.max:
-                self._wanted = ChargeMode.ALLOWED  # what KEEP will now keep
-        self.limits = limits
-        self.config_error = None
-        self.check()
+        self._decide_now(changed)
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Turn the limit on or off and cancel a full charge. Keeps the limits."""
+        self._save(config.Settings(self.limits, enabled))
+        self._cancel_full()
+        self._decide_now()
 
     def start_full(self) -> None:
+        """Charge to 100 percent once. Afterwards the limit is on."""
+        if not self.enabled:
+            self._save(config.Settings(self.limits))
         self.full = True
-        self.check()
+        self._decide_now()
 
     def reset(self) -> None:
         """Back to the default limits, without a full charge."""
         self.set_limits(Limits())
+
+    def _save(self, settings: config.Settings) -> None:
+        config.save(settings, self._config_path)
+        if settings.enabled != self.enabled:
+            log.info("limit turned %s", "on" if settings.enabled else "off")
+        self.settings = settings
+        self.config_error = None
+
+    def _cancel_full(self) -> None:
+        if self.full:
+            log.info("full charge cancelled")
+            self.full = False
+
+    def _decide_now(self, limits_changed: bool = False) -> None:
+        """Decide after a change of the settings. Makes no firmware call."""
+        reading = self._power.read()
+        self._finish_full(reading)
+        action = self._action(reading)
+        level = reading.level
+        if action is not Action.KEEP:
+            self._want(resolve(action, None, None), level)
+        elif limits_changed and level is not None and level < self.limits.max:
+            self._want(ChargeMode.ALLOWED, level)  # what KEEP will now keep
+
+    def _action(self, reading: PowerReading) -> Action:
+        if self.full or not self.enabled:
+            return Action.ALLOW
+        return decide(reading.level, reading.on_ac, self.limits)
+
+    def _finish_full(self, reading: PowerReading) -> None:
+        if self.full and full_charge_done(reading.level, reading.status):
+            log.info("full charge finished, returning to the limits")
+            self.full = False
+
+    def _want(self, mode: ChargeMode, level: int | None) -> None:
+        if mode is not self._wanted:
+            log.info("battery at %s%%: charging %s", level, mode.value)
+        self._wanted = mode
 
     def check(self) -> None:
         """Read everything once and correct the hardware if needed."""
@@ -127,15 +180,11 @@ class Daemon:
             now = time.monotonic()
             self._follow_ups = [now + delay for delay in FOLLOW_UP_DELAYS]
 
-        if self.full and full_charge_done(reading.level, reading.status):
-            log.info("full charge finished, returning to the limits")
-            self.full = False
-
+        self._finish_full(reading)
         action = decide(reading.level, reading.on_ac, self.limits)
         if not reading.on_ac and action is Action.KEEP:
-            return
-        if self.full:
-            action = Action.ALLOW
+            return  # the mode is written when the charger is connected
+        action = self._action(reading)
 
         try:
             reported = self._backend.get_status().mode
@@ -145,10 +194,9 @@ class Daemon:
             error = str(failure)
 
         wanted = resolve(action, self._wanted, reported)
-        again = wanted is self._wanted
-        if not again:
-            log.info("battery at %s%%: charging %s", reading.level, wanted.value)
-        self._wanted = wanted
+        self._want(wanted, reading.level)
+        again = wanted is self._checked
+        self._checked = wanted
 
         # Writing can cause a battery event, which leads back here. So write only
         # if the firmware reports another mode, or once if its mode is unclear.
@@ -166,9 +214,11 @@ class Daemon:
             self._repeats += 1
         if needed:
             self._applied = None
+            started = time.monotonic()
             try:
                 self._backend.apply(wanted)
                 self._applied = wanted
+                log.info("firmware call took %.2f s", time.monotonic() - started)
                 if again:
                     seen = reported.value if reported else "no clear mode"
                     reason = "charger connected, " if connected else ""
@@ -273,17 +323,18 @@ def notify(message: str) -> None:
         log.warning("could not notify systemd: %s", error)
 
 
-def load_limits(path: Path) -> tuple[Limits, str | None]:
-    """Return the limits and the error, if any.
+def load_settings(path: Path) -> tuple[config.Settings, str | None]:
+    """Return the settings and the error, if any.
 
     A broken config must not leave the battery without limits.
     """
     try:
         return config.load(path), None
     except config.ConfigError as error:
-        limits = Limits()
+        settings = config.Settings()
+        limits = settings.limits
         log.error("%s; using %d to %d instead", error, limits.min, limits.max)
-        return limits, str(error)
+        return settings, str(error)
 
 
 def open_events() -> PowerEvents | None:
@@ -313,7 +364,10 @@ def serve(
 
     daemon = Daemon(backend, power, config_path)
     limits = daemon.limits
-    log.info("using %s, limits %d to %d", backend.name, limits.min, limits.max)
+    state = "on" if daemon.enabled else "off"
+    log.info(
+        "using %s, limits %d to %d, %s", backend.name, limits.min, limits.max, state
+    )
     with control.listen(socket_path) as listener:
         daemon.run(signal_fd, listener, events)
     return 0

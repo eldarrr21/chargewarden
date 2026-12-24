@@ -7,7 +7,7 @@ from chargewarden import cli, control
 
 STATUS = {
     "level": 78, "on_ac": True, "battery_status": "Not charging", "min": 75,
-    "max": 80, "full": False, "charging": "stopped", "error": None,
+    "max": 80, "enabled": True, "full": False, "charging": "stopped", "error": None,
     "config_error": None,
 }
 
@@ -30,6 +30,7 @@ class CliTest(unittest.TestCase):
             self.out.getvalue(),
             "Battery:   78% (Not charging)\n"
             "Charger:   connected\n"
+            "Limit:     on\n"
             "Limits:    min 75%, max 80%\n"
             "Charging:  stopped, starts again at 75% or below\n",
         )
@@ -41,6 +42,9 @@ class CliTest(unittest.TestCase):
             ({"on_ac": False}, "running on battery"),
             ({"full": True}, "to 100% once, then back to the limits"),
             ({"full": True, "on_ac": False}, "when the charger is connected"),
+            ({"enabled": False, "charging": "allowed"}, "allowed, no limit"),
+            ({"enabled": False}, "Limit:     off\n"),
+            ({"enabled": False}, "max 80% (used when turned on)\n"),
             ({"level": None}, "Battery:   unknown"),
             ({"error": "lock timeout"}, "Problem:   lock timeout"),
             ({"config_error": "bad file"}, "bad file; using the defaults"),
@@ -50,13 +54,19 @@ class CliTest(unittest.TestCase):
 
     def test_set_sends_both_limits_and_explains_min(self):
         self.assertEqual(self.run_cli("set", "60", "70", return_value=STATUS), 0)
-        self.request.assert_called_once_with("set", min=60, max=70)
+        self.assertEqual(self.request.mock_calls,
+                         [mock.call("set", min=60, max=70), mock.call("status")])
         self.assertIn("does not stop the battery from draining", self.out.getvalue())
 
-    def test_full_and_reset(self):
-        for command in ("full", "reset"):
+    def test_other_commands(self):
+        for command in ("on", "off", "full", "reset"):
             self.assertEqual(self.run_cli(command, return_value=STATUS), 0)
-            self.request.assert_called_once_with(command)
+            self.assertEqual(self.request.mock_calls,
+                             [mock.call(command), mock.call("status")])
+
+    def test_shows_an_error_of_the_firmware_call_after_the_answer(self):
+        self.run_cli("off", side_effect=[STATUS, STATUS | {"error": "firmware refused"}])
+        self.assertIn("firmware refused", self.out.getvalue())
 
     def test_waits_for_the_battery_status(self):
         for charging, early, late in (
@@ -67,20 +77,20 @@ class CliTest(unittest.TestCase):
             last = STATUS | {"charging": charging, "battery_status": late}
             for argv in (["set", "60", "70"], ["full"], ["reset"]):
                 with self.subTest(argv, charging=charging):
-                    self.run_cli(*argv, side_effect=[first, first, last])
+                    self.run_cli(*argv, side_effect=[first, first, first, last])
                     self.assertIn(f"({late})", self.out.getvalue())
 
     def test_does_not_wait_without_reason_or_forever(self):
         unsettled = STATUS | {"battery_status": "Charging"}
-        for argv, changes in (
-            (["status"], {}),
-            (["reset"], {"on_ac": False}),
-            (["reset"], {"error": "broken"}),
-            (["reset"], {"charging": "allowed", "level": 100}),
+        for argv, changes, requests in (
+            (["status"], {}, 1),
+            (["reset"], {"on_ac": False}, 2),
+            (["reset"], {"error": "broken"}, 2),
+            (["reset"], {"charging": "allowed", "level": 100}, 2),
         ):
             with self.subTest(argv, **changes):
                 self.run_cli(*argv, return_value=unsettled | changes)
-                self.request.assert_called_once()
+                self.assertEqual(self.request.call_count, requests)
         with mock.patch.object(cli, "SETTLE_TIMEOUT", 0.01):
             self.assertEqual(self.run_cli("reset", return_value=unsettled), 0)
 

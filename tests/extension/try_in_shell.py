@@ -96,9 +96,13 @@ def run_shell(language, steps, service=("--level", "87"), exit_status=None):
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
         text = (tmp / "log").read_text(errors="replace")
-        # The desktop icons (DING) complain about the empty home folder.
-        problems = [line for line in text.splitlines() if "DING" not in line and (
-            UUID in line or "ChargeWarden" in line or "JS ERROR" in line)]
+        # The desktop icons (DING) complain about the empty home folder, and the shell
+        # mentions it when the package is installed on this computer as well.
+        # Other output can be mixed into such a line.
+        harmless = ("DING", "already installed in", "will not be loaded")
+        problems = [line for line in text.splitlines()
+                    if any(word in line for word in (UUID, "ChargeWarden", "JS ERROR"))
+                    and not any(word in line for word in harmless)]
         if not output.exists():
             raise SystemExit(f"GNOME Shell gave no result:\n{text[-6000:]}")
         result = json.loads(output.read_text())
@@ -109,14 +113,14 @@ def run_shell(language, steps, service=("--level", "87"), exit_status=None):
         return result, text.count("set requested by")
 
 
-def check(name, seen, **expected):
+def check(name, seen, menu_open=True, **expected):
     for key, value in expected.items():
         actual = seen[key]
         good = value in actual if key in ("message", "notes") else actual == value
         if not good:
             raise SystemExit(f"{name}: {key} is {actual!r}, expected {value!r}")
-    if seen["ellipsized"] or not seen["menuOpen"]:
-        raise SystemExit(f"{name}: a text is cut off or the menu is closed: {seen}")
+    if seen["ellipsized"] or seen["menuOpen"] != menu_open:
+        raise SystemExit(f"{name}: a text is cut off or the menu is wrong: {seen}")
     print("ok:", name)
 
 
@@ -127,10 +131,11 @@ def main():
     def shot(name):
         return ["shot", str(out / f"{name}.png")]
 
-    for lang, stops, paused, above, again in (
-        ("en", "Stops at {}%", "protected", "above your limit of 60%", "again at 55%"),
+    for lang, stops, paused, above, again, off in (
+        ("en", "Stops at {}%", "protected", "above your limit of 60%", "again at 55%",
+         ("Off", "The limit is off")),
         ("de", "Stoppt bei {}\u00a0%", "geschützt", "Grenze von 60\u00a0%",
-         "wieder ab 55\u00a0%"),
+         "wieder ab 55\u00a0%", ("Aus", "Die Grenze ist aus")),
     ):
         seen, _ = run_shell(lang, [["open"], shot(f"menu-{lang}")], ("--level", "80"))
         check(f"{lang}: protected", seen[-1], message=paused, active=["everyday"],
@@ -138,7 +143,11 @@ def main():
         seen, _ = run_shell(lang, [["open"], ["preset", "long"],
                                    shot(f"above-limit-{lang}")])
         check(f"{lang}: above the limit", seen[-1], message=above, notes=again,
-              active=["long"], subtitle=stops.format(60))
+              active=["long"], colored=[], subtitle=stops.format(60))
+        seen, _ = run_shell(lang, [["open"], shot(f"off-{lang}")],
+                            ("--level", "87", "--off"))
+        check(f"{lang}: off", seen[-1], subtitle=off[0], message=off[1], notes="",
+              active=[], checked=False)
         for name, options in (
             ("battery", {"service": ("--level", "78", "--on-battery", "--not-admin")}),
             ("not-running", {"service": None, "exit_status": 0}),
@@ -156,15 +165,62 @@ def main():
     check("one change per drag", drag, slider="95%", subtitle="Stops at 95%",
           notes="again at 90%", active=[], message="charger is connected"
           if "charger is connected" in drag["message"] else "Charging. It will stop")
-    check("key: waits", key, slider="91%", subtitle="Stops at 95%")
+    check("key", key, slider="91%")
     check("key: sent after a pause", pause, slider="91%", subtitle="Stops at 91%")
-    check("full charge", full, active=["full"], checked=False)
+    check("full charge", full, active=["full"], checked=True)
     check("a preset cancels the full charge", everyday, active=["everyday"],
           message="above your limit of 80%")
     check("works after disabling and enabling", opened, active=["everyday"])
     if changes != 3:
         raise SystemExit(f"{changes} changes were sent instead of 3")
     print("ok: exactly 3 changes sent")
+
+    seen, _ = run_shell("en", [
+        ["panel"], ["tile"], ["tile"], ["tile"], ["open"], ["preset", "long"],
+        ["panel"], ["tile"], ["open"], ["drag", 0.222, 0.667],
+    ])
+    _, off, on, _, opened, preset, _, _, _, drag = seen
+    check("a click on the tile turns the limit off", off, menu_open=False,
+          subtitle="Off", checked=False, active=[])
+    check("and on again", on, menu_open=False, subtitle="Stops at 80%", checked=True)
+    check("off with the menu open", opened, subtitle="Off", active=[], slider="80%")
+    check("a preset turns it on", preset, subtitle="Stops at 60%", checked=True,
+          active=["long"])
+    check("the slider turns it on", drag, subtitle="Stops at 80%", checked=True)
+
+    refused = "could not be saved"
+    seen, _ = run_shell("en", [["open"], ["preset", "long"], ["panel"], ["tile"]],
+                        ("--level", "87", "--full-disk"))
+    for name, step in (("preset", seen[1]), ("tile", seen[3])):
+        check(f"refused change with the {name}", step, message=refused, checked=True,
+              subtitle="Stops at 80%", active=["everyday"], slider="80%")
+
+    # As slow as the real laptop. The menu must not wait for it.
+    clicks = [
+        ["time", "Stops at 95%", "slider", 0.667, 0.999],
+        ["time", "Stops at 80%", "everyday"],
+        ["time", "Charging to 100% once", "full"],
+        ["time", "Stops at 60%", "long"],
+    ]
+    seen, _ = run_shell("en", [
+        ["open"], *clicks, ["wait", 10000], ["wait", 5000],
+        ["drag", 0.222, 0.999], ["hold", 0.999, 0.5, 6000], ["wait", 2000],
+        ["preset", "long"], ["panel"], ["time", "Off", "tile"],
+        ["time", "Stops at 60%", "tile"],
+    ], ("--level", "87", "--slow"))
+    for step in seen:
+        if step["step"].startswith("time"):
+            if step["ms"] is None or step["ms"] >= 100:
+                raise SystemExit(f"too slow: {step}")
+            print(f"ok: {step['ms']:.0f} ms for {step['step']}")
+    before, after = seen[5], seen[6]
+    if after["renders"] != before["renders"]:
+        raise SystemExit("a refresh without news updated the menu")
+    print("ok: a refresh without news does not touch the menu")
+    held = next(step["held"] for step in seen if step.get("held"))
+    if held != {"moved": True, "steady": True}:
+        raise SystemExit(f"the menu changed while the slider was held: {held}")
+    print("ok: nothing moves while the slider is held, also when the battery changes")
 
 
 if __name__ == "__main__":

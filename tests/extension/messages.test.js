@@ -14,7 +14,7 @@ const english = translator(['en_US', 'en', 'C']);
 const german = translator(['de_DE.UTF-8', 'de_DE', 'de', 'C']);
 const base = {
     level: 80, on_ac: true, battery_status: 'Not charging', min: 75, max: 80,
-    full: false, charging: 'stopped', error: null, config_error: null,
+    enabled: true, full: false, charging: 'stopped', error: null, config_error: null,
 };
 const describe = (changes, t = english, mayChange = true) =>
     Messages.describeStatus({...base, ...changes}, mayChange, t);
@@ -37,6 +37,8 @@ for (const [changes, start] of [
         'Running on battery at 90%. With the charger connected, charging stays paused'],
     [{full: true, charging: 'allowed'}, 'Charging to 100% once. After that, the limit of 80%'],
     [{full: true, on_ac: false}, 'Your battery will charge to 100% once when you connect'],
+    [{enabled: false, level: null}, 'The limit is off. Your battery charges to 100% as ' +
+        'usual. When you turn it on, charging stops at 80%.'],
     [{level: null, charging: 'allowed'}, 'The battery level can’t be read'],
 ]) {
     const {message} = describe(changes);
@@ -45,6 +47,9 @@ for (const [changes, start] of [
 
 equal(describe({}).subtitle, 'Stops at 80%', 'subtitle');
 equal(describe({full: true}).subtitle, 'Charging to 100% once', 'subtitle, full');
+equal(describe({enabled: false, error: 'x'}).subtitle, 'Off', 'subtitle, off');
+equal(describe({error: 'x', full: true}).subtitle, 'Problem', 'subtitle, error');
+equal(describe({enabled: false, on_ac: false}).notes, '', 'notes, off');
 equal(describe({}).notes, 'Starts charging again at 75%', 'notes');
 equal(describe({on_ac: false}).notes.includes('drains as usual'), true, 'drain note');
 equal(describe({}, english, false).notes.includes('administrators'), true, 'not admin');
@@ -54,8 +59,21 @@ equal(describe({}, german).subtitle, 'Stoppt bei 80\u00a0%', 'German subtitle');
 for (const [changes, preset] of [
     [{}, 'everyday'], [{min: 55, max: 60}, 'long'], [{full: true}, 'full'],
     [{min: 70}, null], [{min: 40, max: 70}, null], [{min: 95, max: 100}, null],
+    [{enabled: false}, null],
 ])
     equal(Messages.activePreset({...base, ...changes}), preset, JSON.stringify(changes));
+
+// Only the latest choice is sent, but limits are never lost.
+const [set60, set80, on, off, full] = [
+    {command: 'set', max: 60}, {command: 'set', max: 80}, {command: 'on'},
+    {command: 'off'}, {command: 'full'}];
+for (const [changes, expected] of [
+    [[set60, set80], [set80]], [[off, on, off], [off]], [[set60, off], [set60, off]],
+    [[set60, off, on], [set60, on]], [[off, set60], [set60]], [[full, set80], [set80]],
+    [[set60, full, off], [set60, off]],
+])
+    equal(JSON.stringify(changes.reduce(Messages.queueChange, [])),
+        JSON.stringify(expected), JSON.stringify(changes));
 
 // Unknown codes still give a text.
 equal(Messages.describeProblem('x', english).subtitle, 'No answer', 'unknown problem');
@@ -93,6 +111,7 @@ for (const level of [null, 60, 80, 90]) {
             for (const full of [true, false]) {
                 for (const battery_status of ['Charging', 'Not charging'])
                     describe({level, on_ac, charging, full, battery_status}, record, false);
+                describe({level, on_ac, charging, full, enabled: false}, record);
             }
         }
     }

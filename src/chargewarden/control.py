@@ -47,16 +47,22 @@ def listen(path: Path = SOCKET_PATH) -> socket.socket:
 
 
 def serve_one(listener: socket.socket, daemon: "Daemon") -> None:
-    """Answer one waiting client. A bad client never raises an error here."""
+    """Answer one waiting client. A bad client never raises an error here.
+
+    The answer to a change comes before the firmware call, which can take a second.
+    """
+    changed = False
     try:
         connection, _ = listener.accept()
         with connection:
             connection.settimeout(_SERVER_TIMEOUT)
             uid = _peer_uid(connection)
-            reply = _answer(connection.recv(_MAX_MESSAGE), uid, daemon)
+            reply, changed = _answer(connection.recv(_MAX_MESSAGE), uid, daemon)
             connection.send(json.dumps(reply).encode())
     except OSError as error:
         log.debug("client connection failed: %s", error)
+    if changed:  # also if the client is gone
+        daemon.check()
 
 
 def request(command: str, path: Path = SOCKET_PATH, **arguments: Any) -> dict[str, Any]:
@@ -101,7 +107,8 @@ def _peer_uid(connection: socket.socket) -> int:
     return uid
 
 
-def _answer(data: bytes, uid: int, daemon: "Daemon") -> dict[str, Any]:
+def _answer(data: bytes, uid: int, daemon: "Daemon") -> tuple[dict[str, Any], bool]:
+    """Return the reply and whether check() has to follow."""
     try:
         message = json.loads(data)
     except (ValueError, RecursionError):
@@ -111,8 +118,8 @@ def _answer(data: bytes, uid: int, daemon: "Daemon") -> dict[str, Any]:
 
     command = message.get("command")
     if command == "status":
-        return {"status": daemon.status(), "may_change": is_admin(uid)}
-    if command not in ("set", "full", "reset"):
+        return {"status": daemon.status(), "may_change": is_admin(uid)}, False
+    if command not in ("set", "on", "off", "full", "reset"):
         return _error("unknown-command", "unknown command")
     if not is_admin(uid):
         return _error(
@@ -121,6 +128,8 @@ def _answer(data: bytes, uid: int, daemon: "Daemon") -> dict[str, Any]:
     try:
         if command == "set":
             daemon.set_limits(Limits(min=message.get("min"), max=message.get("max")))
+        elif command in ("on", "off"):
+            daemon.set_enabled(command == "on")
         elif command == "full":
             daemon.start_full()
         else:
@@ -130,8 +139,8 @@ def _answer(data: bytes, uid: int, daemon: "Daemon") -> dict[str, Any]:
     except OSError as error:
         return _error("save-failed", f"could not save the settings: {error}")
     log.info("%s requested by user id %d", command, uid)
-    return {"status": daemon.status(), "may_change": True}
+    return {"status": daemon.status(), "may_change": True}, True
 
 
-def _error(code: str, text: str) -> dict[str, Any]:
-    return {"error": text, "code": code}
+def _error(code: str, text: str) -> tuple[dict[str, Any], bool]:
+    return {"error": text, "code": code}, False
