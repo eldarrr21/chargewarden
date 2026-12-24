@@ -3,10 +3,14 @@
 import argparse
 import os
 import sys
+import time
 from typing import Any
 
 from chargewarden import __version__, control
 from chargewarden.policy import DEFAULT_MAX, DEFAULT_MIN, MIN_GAP
+
+SETTLE_TIMEOUT = 5.0  # seconds
+SETTLE_INTERVAL = 0.25
 
 DRAIN_NOTE = (
     "Note: min does not stop the battery from draining when unplugged. "
@@ -71,6 +75,29 @@ def _describe_charging(status: dict[str, Any]) -> str:
     return "unknown"
 
 
+def wait_until_settled(status: dict[str, Any]) -> dict[str, Any]:
+    """Wait until the battery status matches the mode that was just set.
+
+    The kernel reports it with a delay. After SETTLE_TIMEOUT the last status is
+    returned as it is.
+    """
+    deadline = time.monotonic() + SETTLE_TIMEOUT
+    while not _is_settled(status) and time.monotonic() < deadline:
+        time.sleep(SETTLE_INTERVAL)
+        status = control.request("status")
+    return status
+
+
+def _is_settled(status: dict[str, Any]) -> bool:
+    if status["error"] or not status["on_ac"]:
+        return True
+    if status["charging"] == "stopped":
+        return status["battery_status"] != "Charging"
+    if status["charging"] == "allowed" and status["level"] != 100:
+        return status["battery_status"] != "Not charging"
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if os.geteuid() == 0:
@@ -79,10 +106,13 @@ def main(argv: list[str] | None = None) -> int:
     arguments = {"min": args.min, "max": args.max} if args.command == "set" else {}
     try:
         status = control.request(args.command, **arguments)
+        already_full = args.command == "full" and not status["full"]
+        if args.command != "status":
+            status = wait_until_settled(status)
     except control.ControlError as error:
         print(f"chargewarden: {error}", file=sys.stderr)
         return 1
-    if args.command == "full" and not status["full"]:
+    if already_full:
         print("The battery is already full.")
     print(format_status(status))
     if args.command == "set":

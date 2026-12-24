@@ -48,12 +48,31 @@ was read.
 | Allowed for 3 min | 0x01 | Charging, 7.4 W | 37698000 |
 | Stopped for 3 min | 0x04 | Not charging, 0 W | 37698000 |
 
+### Service and CLI on real hardware, board 8BA5, 2026-12-24
+
+Passed: stop at max, raise max, lower max, `full`, `reset`, and Ctrl+C (charging is
+allowed again).
+
+Replugging the charger clears the stop mode: the firmware charges again. With
+polling only, that lasted until the next poll (about 20 seconds).
+
+Kernel events on replug, seen with `udevadm`:
+
+| Time | Event |
+|---|---|
+| 0 s | BAT0 change |
+| 0.3 s | ACAD change |
+| about 3 s | BAT0 change, twice |
+
+The charger is called `ACAD`, the battery `BAT0`.
+
 ### Not tested yet on 8BA5
 
-- Does the stop mode survive unplug and replug, sleep, reboot, shutdown?
+- Is a replug corrected at once, now that the service listens for kernel events?
+- Does the stop mode survive sleep, reboot, shutdown?
 - Does the laptop charge past max while asleep or shut down?
 
-On another HP model, unplugging cleared the stop mode. Do not rely on it staying.
+Another HP model also cleared the stop mode on unplugging. Do not rely on it staying.
 
 ## Safety rules (do not break these)
 
@@ -78,9 +97,12 @@ src/chargewarden/backends/base.py     is_supported(), get_status(), apply()
 src/chargewarden/backends/hp_acpi.py  HP backend
 src/chargewarden/backends/sysfs.py    standard kernel files (later)
 src/chargewarden/config.py            load, validate, save
+src/chargewarden/power.py             battery level and charger state
+src/chargewarden/uevents.py           battery and charger events from the kernel
+src/chargewarden/control.py           socket between the service and the CLI
 src/chargewarden/daemon.py            main loop
 src/chargewarden/cli.py               status, set, full, reset
-packaging/                         systemd unit, install and uninstall, .deb
+packaging/                            systemd unit, install and uninstall, .deb
 tests/
 ```
 
@@ -97,8 +119,18 @@ the later GUI. Config in `/etc/chargewarden/config.toml`.
   away, even between min and max. On battery this takes effect when the charger is
   connected. Setting the same limits again changes nothing.
 - On battery: no action needed.
-- Check every 20 to 30 seconds. Apply the wanted mode again at start, after
-  resume, when the charger is reconnected, and when the read mode differs.
+- Check every 20 to 30 seconds, and on every battery or charger event from the
+  kernel (netlink uevents, only messages sent by the kernel). The regular check is
+  the fallback and must work without events.
+- When the charger is connected: write the wanted mode at once, then check again
+  after about 2 and 5 seconds.
+- Otherwise write only when the read mode differs from the wanted one. Writing can
+  cause a battery event, so anything else could become an endless loop. If the read
+  mode is unclear or unreadable, write a new wanted mode once.
+- At most 10 repeated writes of the same mode between two regular checks, in case
+  the firmware does not keep it.
+- After `set`, `full` and `reset` the CLI waits up to 5 seconds for the battery
+  status to match.
 - Before sleep: decide after the sleep test. Option: stop charging before sleep.
 - `full` allows one charge to 100 percent, then returns to the limits.
 - Warn if TLP or GNOME's own charge limit is active, once the sysfs backend exists.

@@ -18,6 +18,7 @@ class CliTest(unittest.TestCase):
         with (
             mock.patch("os.geteuid", return_value=euid),
             mock.patch.object(control, "request", **reply) as self.request,
+            mock.patch("time.sleep"),
             contextlib.redirect_stdout(self.out),
             contextlib.redirect_stderr(self.err),
         ):
@@ -56,6 +57,32 @@ class CliTest(unittest.TestCase):
         for command in ("full", "reset"):
             self.assertEqual(self.run_cli(command, return_value=STATUS), 0)
             self.request.assert_called_once_with(command)
+
+    def test_waits_for_the_battery_status(self):
+        for charging, early, late in (
+            ("stopped", "Charging", "Not charging"),
+            ("allowed", "Not charging", "Charging"),
+        ):
+            first = STATUS | {"charging": charging, "battery_status": early}
+            last = STATUS | {"charging": charging, "battery_status": late}
+            for argv in (["set", "60", "70"], ["full"], ["reset"]):
+                with self.subTest(argv, charging=charging):
+                    self.run_cli(*argv, side_effect=[first, first, last])
+                    self.assertIn(f"({late})", self.out.getvalue())
+
+    def test_does_not_wait_without_reason_or_forever(self):
+        unsettled = STATUS | {"battery_status": "Charging"}
+        for argv, changes in (
+            (["status"], {}),
+            (["reset"], {"on_ac": False}),
+            (["reset"], {"error": "broken"}),
+            (["reset"], {"charging": "allowed", "level": 100}),
+        ):
+            with self.subTest(argv, **changes):
+                self.run_cli(*argv, return_value=unsettled | changes)
+                self.request.assert_called_once()
+        with mock.patch.object(cli, "SETTLE_TIMEOUT", 0.01):
+            self.assertEqual(self.run_cli("reset", return_value=unsettled), 0)
 
     def test_error_from_the_service(self):
         error = control.ControlError("not running")

@@ -26,13 +26,14 @@ RuntimeDirectory=chargewarden
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 PrivateDevices=yes
-PrivateNetwork=yes
 PrivateTmp=yes
 ProtectControlGroups=yes
 ProtectHome=yes
 ProtectKernelModules=yes
 ProtectSystem=strict
-RestrictAddressFamilies=AF_UNIX
+# AF_NETLINK: charger events from the kernel. No PrivateNetwork, so that they
+# arrive. Internet sockets are not possible either way.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 SystemCallFilter=@system-service

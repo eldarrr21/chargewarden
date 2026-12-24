@@ -2,6 +2,7 @@
 
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from chargewarden.backends.base import Backend, BackendError, Status
@@ -39,6 +40,29 @@ class FakeCallFile:
         self._thread.join(timeout=5)
 
 
+class FakeEvents:
+    """Stands in for PowerEvents. `send()` makes it readable."""
+
+    def __init__(self) -> None:
+        self._read_fd, self._write_fd = os.pipe()
+        self.failing = False
+
+    def fileno(self) -> int:
+        return self._read_fd
+
+    def send(self) -> None:
+        os.write(self._write_fd, b"x")
+
+    def drain(self) -> bool:
+        if self.failing:
+            raise OSError("socket failed")
+        return bool(os.read(self._read_fd, 4096))
+
+    def close(self) -> None:
+        os.close(self._read_fd)
+        os.close(self._write_fd)
+
+
 class FakePower:
     """Stands in for PowerSupply. Set the attributes to change the readings."""
 
@@ -60,6 +84,9 @@ class FakeBackend(Backend):
         self.mode = mode
         self.broken = False
         self.applied: list[ChargeMode] = []
+        self.reads = 0
+        self.stubborn = False  # accepts a mode but does not use it
+        self.on_apply: Callable[[], None] = lambda: None
 
     def is_supported(self) -> bool:
         return True
@@ -67,10 +94,13 @@ class FakeBackend(Backend):
     def get_status(self) -> Status:
         if self.broken:
             raise BackendError("broken")
+        self.reads += 1
         return Status(self.mode, "fake")
 
     def apply(self, mode: ChargeMode) -> None:
         if self.broken:
             raise BackendError("broken")
         self.applied.append(mode)
-        self.mode = mode
+        if not self.stubborn:
+            self.mode = mode
+        self.on_apply()

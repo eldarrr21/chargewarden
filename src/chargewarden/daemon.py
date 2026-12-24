@@ -24,10 +24,13 @@ from chargewarden.policy import (
     resolve,
 )
 from chargewarden.power import PowerSupply
+from chargewarden.uevents import PowerEvents
 
 log = logging.getLogger(__name__)
 
 CHECK_INTERVAL = 25.0  # seconds
+FOLLOW_UP_DELAYS = (2.0, 5.0)  # seconds after the charger was connected
+MAX_REPEATS = 10  # writes of an unchanged mode between two regular checks
 EXIT_UNSUPPORTED = 3  # the systemd unit does not restart after this one
 
 
@@ -53,7 +56,9 @@ class Daemon:
         self._power = power
         self._suspended = suspended
         self._slept = suspended()
-        self._was_on_ac = False
+        self._was_on_ac: bool | None = None  # None: not checked yet
+        self._follow_ups: list[float] = []  # times of extra checks
+        self._repeats = 0
         self._wanted: ChargeMode | None = None  # remembered for KEEP
         self._applied: ChargeMode | None = None  # None: must be applied (again)
         self._last_error: str | None = None
@@ -107,13 +112,18 @@ class Daemon:
         reading = self._power.read()
 
         slept = self._suspended()
-        resumed = slept - self._slept > 1
-        self._slept = slept
-        # Also true on the first check after a start.
-        reconnected = reading.on_ac and not self._was_on_ac
-        self._was_on_ac = reading.on_ac
-        if resumed or reconnected:
+        if slept - self._slept > 1:
             self._applied = None
+        self._slept = slept
+
+        connected = reading.on_ac and self._was_on_ac is False
+        if self._was_on_ac is not None and reading.on_ac != self._was_on_ac:
+            log.info("charger %s", "connected" if connected else "disconnected")
+        self._was_on_ac = reading.on_ac
+        if connected:
+            # The firmware may change the mode again shortly after this.
+            now = time.monotonic()
+            self._follow_ups = [now + delay for delay in FOLLOW_UP_DELAYS]
 
         if self.full and full_charge_done(reading.level, reading.status):
             log.info("full charge finished, returning to the limits")
@@ -133,39 +143,88 @@ class Daemon:
             error = str(failure)
 
         wanted = resolve(action, self._wanted, reported)
-        if wanted is not self._wanted:
+        again = wanted is self._wanted
+        if not again:
             log.info("battery at %s%%: charging %s", reading.level, wanted.value)
         self._wanted = wanted
 
-        # An unclear mode (None) is no reason to act.
-        differs = reported is not None and reported is not wanted
-        if self._applied is not wanted or differs:
+        # Writing can cause a battery event, which leads back here. So write only
+        # if the firmware reports another mode, or once if its mode is unclear.
+        if connected:
+            needed = True
+        elif reported is None:
+            needed = self._applied is not wanted
+        else:
+            needed = reported is not wanted
+
+        if needed and again:
+            if self._repeats >= MAX_REPEATS:
+                needed = False
+                error = "the firmware does not keep the mode, trying again later"
+            self._repeats += 1
+        if needed:
             self._applied = None
             try:
                 self._backend.apply(wanted)
                 self._applied = wanted
+                if again:
+                    seen = reported.value if reported else "no clear mode"
+                    reason = "charger connected, " if connected else ""
+                    log.info(
+                        "charging %s applied again (%sfirmware reported: %s)",
+                        wanted.value,
+                        reason,
+                        seen,
+                    )
             except BackendError as failure:
                 error = str(failure)
         self._report_error(error)
 
-    def run(self, stop_fd: int, listener: socket.socket) -> None:
-        """Check until `stop_fd` becomes readable. Always ends allowing charging."""
+    def run(
+        self,
+        stop_fd: int,
+        listener: socket.socket,
+        events: PowerEvents | None = None,
+    ) -> None:
+        """Work until `stop_fd` becomes readable. Always ends allowing charging.
+
+        Without `events`, changes are only noticed by the regular check.
+        """
         try:
             self.check()
             notify("READY=1")
-            next_check = time.monotonic() + CHECK_INTERVAL
+            next_regular = time.monotonic() + CHECK_INTERVAL
             while True:
-                timeout = max(0.0, next_check - time.monotonic())
-                ready = select.select([stop_fd, listener], [], [], timeout)[0]
+                deadline = min([next_regular, *self._follow_ups])
+                sources = [stop_fd, listener] + ([events] if events else [])
+                timeout = max(0.0, deadline - time.monotonic())
+                ready = select.select(sources, [], [], timeout)[0]
                 if stop_fd in ready:
                     return
+
+                check_now = False
+                if events in ready:
+                    try:
+                        check_now = events.drain()
+                    except OSError as error:
+                        log.warning("charger events stopped working: %s", error)
+                        events = None
                 if listener in ready:
                     control.serve_one(listener, self)
-                # Checked separately, so busy clients can't delay it.
-                if time.monotonic() >= next_check:
-                    self.check()
+
+                # Deadlines are checked separately, so clients and events can't
+                # delay them.
+                now = time.monotonic()
+                if any(due <= now for due in self._follow_ups):
+                    self._follow_ups = [due for due in self._follow_ups if due > now]
+                    check_now = True
+                if now >= next_regular:
+                    next_regular = now + CHECK_INTERVAL
+                    self._repeats = 0
+                    check_now = True
                     notify("WATCHDOG=1")
-                    next_check = time.monotonic() + CHECK_INTERVAL
+                if check_now:
+                    self.check()
         finally:
             notify("STOPPING=1")
             release(self._backend)
@@ -221,8 +280,22 @@ def load_limits(path: Path) -> tuple[Limits, str | None]:
         return limits, str(error)
 
 
+def open_events() -> PowerEvents | None:
+    try:
+        return PowerEvents.open()
+    except OSError as error:
+        log.warning(
+            "no charger events (%s), checking every %d seconds", error, CHECK_INTERVAL
+        )
+        return None
+
+
 def serve(
-    backend: Backend, power: PowerSupply, config_path: Path, socket_path: Path
+    backend: Backend,
+    power: PowerSupply,
+    config_path: Path,
+    socket_path: Path,
+    events: PowerEvents | None,
 ) -> int:
     """Run until SIGTERM or SIGINT."""
     stop_fd, signal_fd = os.pipe()
@@ -236,7 +309,7 @@ def serve(
     limits = daemon.limits
     log.info("using %s, limits %d to %d", backend.name, limits.min, limits.max)
     with control.listen(socket_path) as listener:
-        daemon.run(stop_fd, listener)
+        daemon.run(stop_fd, listener, events)
     return 0
 
 
@@ -254,7 +327,13 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_UNSUPPORTED
     if args.release:
         return 0 if release(backend) else 1
-    return serve(backend, PowerSupply(), config.CONFIG_PATH, control.SOCKET_PATH)
+    return serve(
+        backend,
+        PowerSupply(),
+        config.CONFIG_PATH,
+        control.SOCKET_PATH,
+        open_events(),
+    )
 
 
 if __name__ == "__main__":

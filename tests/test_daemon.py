@@ -3,6 +3,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest import mock
 from chargewarden import control, daemon
 from chargewarden.daemon import Daemon
 from chargewarden.policy import ChargeMode, Limits
-from fakes import FakeBackend, FakeCallFile, FakePower
+from fakes import FakeBackend, FakeCallFile, FakeEvents, FakePower
 
 ALLOWED, STOPPED = ChargeMode.ALLOWED, ChargeMode.STOPPED
 
@@ -43,7 +44,7 @@ class DaemonTestCase(unittest.TestCase):
 
 class CheckTest(DaemonTestCase):
     def test_cycle_applies_only_changes(self):
-        self.assertEqual(self.check(74), [ALLOWED])
+        self.assertEqual(self.check(74), [])  # already allowed
         self.assertEqual(self.check(78), [])
         self.assertEqual(self.check(80), [STOPPED])
         self.assertEqual(self.check(78), [])
@@ -54,7 +55,8 @@ class CheckTest(DaemonTestCase):
             with self.subTest(mode=mode):
                 self.setUp()
                 self.backend.mode = mode
-                self.assertEqual(self.check(78), [mode])
+                self.assertEqual(self.check(78), [])
+                self.assertEqual(self.daemon.status()["charging"], mode.value)
 
     def test_on_battery_nothing_is_sent(self):
         self.assertEqual(self.check(90, on_ac=False), [])
@@ -69,10 +71,37 @@ class CheckTest(DaemonTestCase):
         self.assertEqual(self.check(79, on_ac=False), [])
         self.assertEqual(self.check(79, on_ac=True), [STOPPED])
 
-    def test_applied_again_after_resume(self):
+    def test_reconnect_and_reapply_are_logged(self):
+        self.check(80)
+        with self.assertLogs(level="INFO") as logs:
+            self.check(79, on_ac=False)
+            self.check(79, on_ac=True)
+            self.backend.mode = ALLOWED
+            self.check(79)
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "charger disconnected",
+                "charger connected",
+                "charging stopped applied again "
+                "(charger connected, firmware reported: stopped)",
+                "charging stopped applied again (firmware reported: allowed)",
+            ],
+        )
+
+    def test_start_is_not_logged_as_connecting(self):
+        with self.assertLogs(level="INFO") as logs:
+            self.check(80)
+        self.assertNotIn("connected", " ".join(logs.output))
+
+    def test_after_resume_only_written_if_needed(self):
         self.check(80)
         self.slept += 600
+        self.assertEqual(self.check(80), [])
+        self.slept += 600
+        self.backend.mode = None  # unclear: write once to be sure
         self.assertEqual(self.check(80), [STOPPED])
+        self.backend.mode = None
         self.assertEqual(self.check(80), [])
 
     def test_applied_again_when_the_firmware_changed_it(self):
@@ -199,6 +228,120 @@ class StopTest(DaemonTestCase):
         self.assertEqual(self.backend.applied, [ALLOWED])
 
 
+class EventLoopTest(DaemonTestCase):
+    """The real loop in a thread, with fake events and hardware."""
+
+    def setUp(self):
+        super().setUp()
+        self.events = FakeEvents()
+        self.addCleanup(self.events.close)
+        self.enterContext(mock.patch.object(daemon, "FOLLOW_UP_DELAYS", ()))
+
+    def start(self, events=True, settle=True):
+        stop_fd, write_fd = os.pipe()
+        listener = control.listen(self.dir / "sock")
+        source = self.events if events else None
+        thread = threading.Thread(
+            target=self.daemon.run, args=(stop_fd, listener, source)
+        )
+        thread.start()
+
+        def stop():
+            os.write(write_fd, b"x")
+            thread.join(timeout=10)
+            listener.close()
+            os.close(stop_fd)
+            os.close(write_fd)
+
+        self.addCleanup(stop)
+        if settle:
+            self.wait_for(lambda: self.backend.reads)
+            self.wait_until_quiet()
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 5
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.005)
+
+    def wait_until_quiet(self):
+        """Return once the service has made no more reads for a while."""
+        while True:
+            reads = self.backend.reads
+            time.sleep(0.1)
+            if self.backend.reads == reads:
+                return
+
+    def replug(self):
+        self.power.on_ac = False
+        self.events.send()
+        self.wait_for(lambda: self.daemon._was_on_ac is False)
+        self.backend.applied.clear()
+        self.backend.mode = ALLOWED  # what the firmware does on board 8BA5
+        self.power.on_ac = True
+        self.events.send()
+
+    def test_replug_is_corrected_at_once(self):
+        self.power.level = 80
+        self.start()
+        self.replug()
+        self.wait_for(lambda: self.backend.applied == [STOPPED])
+
+    def test_every_event_leads_to_a_check(self):
+        self.start()
+        self.events.send()
+        self.wait_for(lambda: self.backend.reads == 2)
+        self.power.level = 80
+        self.events.send()
+        self.wait_for(lambda: self.backend.mode is STOPPED)
+
+    def test_extra_checks_after_connecting(self):
+        self.power.level = 80
+        self.start()
+        with mock.patch.object(daemon, "FOLLOW_UP_DELAYS", (0.15, 0.3)):
+            self.replug()
+            self.wait_for(lambda: self.backend.applied == [STOPPED])
+            self.backend.mode = ALLOWED  # changed again, without any event
+            self.wait_for(lambda: self.backend.applied == [STOPPED, STOPPED])
+            self.backend.mode = ALLOWED
+            self.wait_for(lambda: self.backend.applied == [STOPPED] * 3)
+
+    def test_events_caused_by_writing_do_not_loop(self):
+        self.power.level = 80
+        self.backend.on_apply = self.events.send
+        self.start()
+        self.assertEqual(self.backend.applied, [STOPPED])
+        self.replug()
+        self.wait_for(lambda: self.backend.applied)
+        self.wait_until_quiet()
+        self.assertEqual(self.backend.applied, [STOPPED])
+
+    def test_firmware_that_ignores_the_mode_does_not_loop(self):
+        self.power.level = 80
+        self.backend.stubborn = True
+        self.backend.on_apply = self.events.send
+        self.start()
+        self.assertEqual(len(self.backend.applied), 1 + daemon.MAX_REPEATS)
+        self.assertIn("does not keep the mode", self.daemon.status()["error"])
+
+    def test_regular_check_works_without_or_with_broken_events(self):
+        for events in (False, True):
+            with self.subTest(events=events):
+                self.setUp()
+                self.events.failing = True
+                with mock.patch.object(daemon, "CHECK_INTERVAL", 0.05):
+                    self.start(events, settle=False)
+                    self.events.send()
+                    self.power.level = 80
+                    self.wait_for(lambda: self.backend.mode is STOPPED)
+
+    def test_socket_that_cannot_be_opened(self):
+        with mock.patch.object(
+            daemon.PowerEvents, "open", side_effect=PermissionError("no")
+        ):
+            self.assertIsNone(daemon.open_events())
+
+
 class LoadLimitsTest(DaemonTestCase):
     def test_broken_config_falls_back_to_defaults(self):
         self.config_path.write_text("min = 200")
@@ -216,7 +359,7 @@ from chargewarden.power import PowerSupply
 root = Path(sys.argv[1])
 backend = HpAcpiBackend(root / "call", root / "board", root / "lock")
 sys.exit(serve(backend, PowerSupply(root / "power"), root / "config.toml",
-               root / "sock"))
+               root / "sock", None))
 """
 
 
